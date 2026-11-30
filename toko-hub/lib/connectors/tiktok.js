@@ -120,20 +120,29 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
 }
 
 // ---------- Diagnostik kreator & afiliasi (hanya baca) ----------
-// Nama endpoint/versi API afiliasi belum terverifikasi (dokumentasi TikTok tidak bisa dibuka dari lingkungan pengembangan), jadi beberapa kandidat dicoba berurutan.
-// Yang dilaporkan hanya BENTUK respons (nama bidang + tipe + panjang daftar), tidak pernah isi teks (nama kreator, handle, dsb.). Dipicu manual oleh Pemilik/Admin toko.
+// Dipicu manual oleh Pemilik/Admin toko. Yang dilaporkan hanya BENTUK respons (nama bidang + tipe + panjang daftar), tidak pernah isi teks (nama kreator, handle, dsb.).
+// Hasil di toko nyata: pesanan afiliasi = /affiliate_seller/202410/orders/search (berhasil). Pencarian kreator di marketplace menolak 202406/202405/202409
+// dengan "Invalid API version" (kode 36009004), jadi versi lain dipindai: berhenti di versi yang diterima, atau di galat selain "versi tidak valid" (itu yang penting dibaca).
+const VER_INVALID = /Invalid API version|36009004/i;
+const V_ALL = ['202412', '202410', '202411', '202408', '202407', '202404', '202501', '202502', '202503', '202504', '202505', '202506', '202507', '202508'];
 const AFF = [
-  { name: 'Cari kreator di marketplace', method: 'POST', query: { page_size: 10 }, body: {},
-    paths: ['/affiliate_seller/202406/marketplace_creators/search', '/affiliate_seller/202405/marketplace_creators/search', '/affiliate_seller/202409/marketplace_creators/search'] },
-  { name: 'Pesanan afiliasi penjual', method: 'POST', query: { page_size: 10 }, body: {},
-    paths: ['/affiliate_seller/202410/orders/search', '/affiliate_seller/202409/orders/search', '/affiliate_seller/202406/orders/search', '/affiliate_seller/202405/orders/search'] },
+  { name: 'Cari kreator di marketplace', method: 'POST', query: { page_size: 10 }, body: {}, tpl: v => `/affiliate_seller/${v}/marketplace_creators/search`, versions: ['202406', '202405', '202409', ...V_ALL] },
+  { name: 'Pesanan afiliasi penjual', method: 'POST', query: { page_size: 10 }, body: {}, tpl: v => `/affiliate_seller/${v}/orders/search`, versions: ['202410', '202409', '202406', '202405'] },
 ];
 const KEEP_NUM = /^(total_count|count|total|page_size)$/;
+const MAXD = 8;
+// Elemen daftar tidak selalu punya bidang yang sama: gabungkan kunci dari sampai 10 elemen supaya bidang opsional tetap tampak.
+function mergeElems(arr) {
+  const part = arr.slice(0, 10), objs = part.filter(x => x && typeof x === 'object' && !Array.isArray(x));
+  if (!objs.length || objs.length !== part.length) return arr[0];
+  const m = {}; for (const o of objs) for (const [k, v] of Object.entries(o)) if (m[k] === undefined || m[k] === null) m[k] = v;
+  return m;
+}
 export function shape(v, depth = 0, key = '') {
   if (v === null || v === undefined) return 'kosong';
-  if (Array.isArray(v)) return v.length ? `[${v.length}× ${shape(v[0], depth + 1)}]` : '[kosong]';
+  if (Array.isArray(v)) return v.length ? `[${v.length}× ${shape(mergeElems(v), depth + 1)}]` : '[kosong]';
   if (typeof v === 'object') {
-    if (depth >= 4) return '{…}';
+    if (depth >= MAXD) return '{…}';
     const ks = Object.keys(v);
     return '{' + ks.slice(0, 30).map(k => `${k}: ${shape(v[k], depth + 1, k)}`).join(', ') + (ks.length > 30 ? ', …' : '') + '}';
   }
@@ -143,13 +152,17 @@ export function shape(v, depth = 0, key = '') {
 export async function probeAffiliate(t, shop) {
   const ctx = { cipher: shop.extra.cipher }, groups = [];
   for (const g of AFF) {
-    const r = { name: g.name, ok: false, tries: [] };
-    for (const path of g.paths) {
+    const r = { name: g.name, ok: false, tries: [], invalidVersions: [] };
+    for (const v of g.versions) {
+      const path = g.tpl(v);
       try {
-        const body = g.method === 'POST' ? g.body : undefined;
-        const d = await call(t, ctx, g.method, path, g.query, body);
+        const d = await call(t, ctx, g.method, path, g.query, g.body);
         r.ok = true; r.path = path; r.shape = shape(d); break;
-      } catch (e) { r.tries.push({ path, error: String(e.message).slice(0, 220) }); }
+      } catch (e) {
+        const msg = String(e.message).slice(0, 300);
+        if (VER_INVALID.test(msg)) r.invalidVersions.push(v);
+        else { r.tries.push({ path, error: msg }); if (!/Balasan tidak dikenali/.test(msg)) break; }   // bukan JSON (jalur salah): lanjut; galat lain (izin/parameter): berhenti, pesannya yang penting
+      }
       await sleep(150);
     }
     groups.push(r);

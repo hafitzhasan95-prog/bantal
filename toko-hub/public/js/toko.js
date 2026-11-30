@@ -84,7 +84,8 @@ async function doImport(btn) {
 }
 const fmtUji = r => (r.hasil || []).map(s => [`Toko: ${s.toko}`,
   s.error ? `  GAGAL: ${s.error}` : `  Izin (scope) pada token: ${s.scopes ? (s.scopes.join(', ') || '(daftar kosong)') : '(TikTok tidak mengirim daftar izin)'}`,
-  ...(s.groups || []).flatMap(g => g.ok ? [`  [${g.name}] BERHASIL lewat ${g.path}`, `    bentuk: ${g.shape}`] : [`  [${g.name}] GAGAL di semua kandidat:`, ...g.tries.map(x => `    ${x.path} -> ${x.error}`)])].join('\n')).join('\n\n') || 'Belum ada toko TikTok yang terhubung.';
+  ...(s.groups || []).flatMap(g => [...(g.ok ? [`  [${g.name}] BERHASIL lewat ${g.path}`, `    bentuk: ${g.shape}`] : [`  [${g.name}] GAGAL:`, ...g.tries.map(x => `    ${x.path} -> ${x.error}`)]),
+    ...(g.invalidVersions?.length ? [`    versi API ditolak TikTok (Invalid API version): ${g.invalidVersions.join(', ')}`] : [])])].join('\n')).join('\n\n') || 'Belum ada toko TikTok yang terhubung.';
 document.addEventListener('click', async e => {
   const t = e.target.closest('button,[data-sync],[data-delshop]'); if (!t) return;
   try {
