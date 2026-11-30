@@ -1,4 +1,4 @@
-import { db, tx, insertMany, chunks, encrypt, decrypt, acquireLock, releaseLock, analyzeTables, setSetting } from './db.js';
+import { db, tx, insertMany, chunks, encrypt, decrypt, acquireLock, releaseLock, analyzeTables, setSetting, getSetting } from './db.js';
 import { today, addDays } from './dates.js';
 import { logEvent } from './connlog.js';
 import * as tiktok from './connectors/tiktok.js';
@@ -48,6 +48,45 @@ async function freshToken(shop, c) {
 // Catatan jumlah halaman & total_count dari TikTok: bila jumlah pesanan terambil beda dari total_count, selisihnya langsung terlihat di Catatan koneksi.
 const statsNote = s => (s ? ` (halaman ${s.pages}${s.total != null ? `, total_count TikTok ${s.total}` : ''})` : '');
 
+// ---------- Kreator & komisi dari pesanan afiliasi TikTok ----------
+// Mengisi orders.creator_id dan orders.commission (tabel yang sama dengan impor afiliasi manual) supaya laporan Kreator terisi otomatis.
+// Sinkron pertama menarik 400 hari (riwayat penuh), berikutnya 35 hari. Kegagalan hanya dicatat di Catatan koneksi; tidak menandai toko "Bermasalah" dan tidak menggagalkan sinkron pesanan.
+async function persistAffiliate(shopId, rows) {
+  if (!rows.length) return { linked: 0, newCreators: 0 };
+  return tx(async t => {
+    const bare = s => String(s || '').toLowerCase().replace(/^@/, ''), byKey = new Map();   // nama pengguna tanpa @ (huruf kecil) -> id kreator; cocok dengan handle ATAU nama
+    for (const c of await t.all('SELECT id, handle, name FROM creators')) { if (c.handle) byKey.set(bare(c.handle), c.id); byKey.set(bare(c.name), c.id); }
+    let newCreators = 0;
+    for (const u of new Set(rows.map(r => r.creator))) {
+      if (byKey.has(bare(u))) continue;
+      byKey.set(bare(u), (await t.run("INSERT INTO creators(name,handle,status) VALUES(?,?, 'aktif') RETURNING id", [u, '@' + u])).rows[0].id); newCreators++;
+    }
+    const upd = [...new Map(rows.map(r => [r.order_no, r])).values()].map(r => ({ no: r.order_no, cid: byKey.get(bare(r.creator)), com: r.commission }));
+    const hit = new Set();
+    for (const part of chunks(upd, 5000)) {
+      for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com FROM unnest(?::text[], ?::int[], ?::float8[]) AS v(ono, cid, com) WHERE o.shop_id=? AND o.order_no=v.ono RETURNING o.order_no',
+        [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com), shopId])).rows) hit.add(r.order_no);
+    }
+    return { linked: hit.size, newCreators };
+  });
+}
+
+async function syncAffiliate(shop, t) {
+  const doneKey = 'aff_done_' + shop.id;
+  try {
+    const backfill = !(await getSetting(doneKey));
+    const cutoff = Math.floor(Date.now() / 1000) - (backfill ? 400 : 35) * 86400;
+    const r = await tiktok.fetchAffiliateOrders(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, { cutoff });
+    const p = await persistAffiliate(shop.id, r.rows);
+    if (!r.truncated) await setSetting(doneKey, new Date().toISOString());
+    await logEvent('tiktok', 'afiliasi ' + shop.name, true, `${r.rows.length} pesanan afiliasi, ${p.linked} dihubungkan ke kreator, ${p.newCreators} kreator baru (halaman ${r.pages}, total_count TikTok ${r.total ?? '-'}, urutan ${r.order}, filter tanggal ${r.filter}${backfill ? ', riwayat penuh' : ''})` + (r.truncated ? ' | DIPOTONG batas halaman, akan dilanjutkan di sinkron berikutnya' : ''));
+    return { ok: true, pesananAfiliasi: r.rows.length, dihubungkan: p.linked, kreatorBaru: p.newCreators };
+  } catch (e) {
+    await logEvent('tiktok', 'afiliasi ' + shop.name, false, e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
 export async function syncShop(shop) {
   if (shop.demo) return { ok: true, skipped: 'demo' };
   const c = conn[shop.platform];
@@ -59,7 +98,8 @@ export async function syncShop(shop) {
     if (data.orders.length > 200) await analyzeTables('orders', 'order_items', 'products');
     await db.run('UPDATE shops SET last_sync=?, last_error=? WHERE id=?', [new Date().toISOString(), data.warning || null, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk` + (data.warning ? ' | catatan: ' + data.warning : ''));
-    return { ok: true, orders: data.orders.length, warning: data.warning };
+    const afiliasi = shop.platform === 'tiktok' ? await syncAffiliate(shop, t) : undefined;   // tidak pernah melempar galat
+    return { ok: true, orders: data.orders.length, warning: data.warning, afiliasi };
   } catch (e) {
     await db.run('UPDATE shops SET last_error=? WHERE id=?', [e.message, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, false, e.message);

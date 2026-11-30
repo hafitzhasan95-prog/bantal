@@ -62,6 +62,18 @@ Catatan:
 - Skema database naik ke versi 2 (kolom `orders.ordered_at`, waktu pesanan dibuat). Migrasi berjalan otomatis saat permintaan pertama; pesanan lama terisi `ordered_at` pada penyegaran berikutnya.
 - Log sinkron kini mencatat jumlah halaman dan `total_count` dari TikTok. Jika jumlah pesanan terambil beda dari `total_count`, selisihnya terlihat di Toko → Catatan koneksi.
 
+## Kreator & komisi otomatis dari TikTok
+
+Tiap sinkron TikTok juga menarik **pesanan afiliasi** (`POST /affiliate_seller/202410/orders/search`, terverifikasi di toko nyata) lalu mengisi `orders.creator_id` dan `orders.commission`, tabel yang sama dengan impor afiliasi manual, sehingga laporan Kreator terisi sendiri.
+
+- Syarat: izin Affiliate (mis. *Read Seller Affiliate Collaboration*) aktif di aplikasi Partner Center dan toko sudah diotorisasi ulang sesudah izin ditambahkan.
+- Kreator dibuat dari `creator_username` (status *aktif*). Kreator yang sudah dicatat manual dicocokkan lewat handle (huruf besar-kecil dan "@" diabaikan).
+- Komisi = komisi aktual bila sudah dibayar, kalau belum perkiraannya. Pesanan berkreator ganda dikaitkan ke kreator berkomisi terbesar.
+- Sinkron afiliasi pertama menarik 400 hari (riwayat penuh), berikutnya 35 hari. Kegagalannya hanya dicatat di Toko → Catatan koneksi; toko tidak ditandai bermasalah.
+- Yang belum diketahui dari API dan dibuat adaptif lalu dicatat di Catatan koneksi: urutan hasil, filter tanggal, batas `page_size`.
+- Tombol **Toko → Uji koneksi kreator & afiliasi TikTok (diagnostik)** menampilkan bentuk respons (tanpa nilai) bila perlu menelusuri masalah.
+- Belum ada: pencarian kreator baru di marketplace (semua versi yang dicoba ditolak "Invalid API version"), dan iklan TikTok (butuh TikTok Marketing API terpisah).
+
 ## Cadangan dan data
 
 - Data ada di Postgres, bukan di Vercel. Aktifkan cadangan/PITR sesuai paket Neon Anda, dan sesekali ekspor dengan `pg_dump "$DATABASE_URL" > cadangan.sql`.

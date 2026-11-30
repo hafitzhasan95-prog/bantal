@@ -169,3 +169,53 @@ export async function probeAffiliate(t, shop) {
   }
   return { scopes: Array.isArray(t.scopes) ? t.scopes : null, groups };
 }
+
+// ---------- Pesanan afiliasi (kreator + komisi per pesanan) ----------
+// Terverifikasi di toko nyata lewat diagnostik: POST /affiliate_seller/202410/orders/search; tiap pesanan memuat id, create_time, skus[] dengan
+// creator_username, estimated_paid_commission / actual_paid_commission ({amount, currency}), content_id, content_type, settlement_status, dst.
+// BELUM diketahui dari API: urutan hasil, nama parameter filter tanggal, batas page_size. Karena itu penarikan menyesuaikan diri dan mencatat apa yang terjadi:
+//  - urutan terdeteksi dari halaman pertama; bila menurun (terbaru dulu), berhenti begitu satu halaman sudah lebih tua dari batas;
+//  - filter create_time_ge/lt dicoba; bila ditolak API, diulang tanpa filter dan dipotong di sisi kita;
+//  - page_size 50, turun ke 20 lalu 10 bila ditolak.
+const AFF_ORDERS = '/affiliate_seller/202410/orders/search';
+let affSize = 50, affNoFilter = false;   // ingatan per instance (hanya mempercepat; aman bila hilang)
+const money = o => { const n = Number(o && o.amount); return Number.isFinite(n) ? n : 0; };
+const NOT_PARAM = /permission|scope|auth|token|signature|izin|version/i;   // galat ini bukan soal parameter: jangan ulangi tanpa filter
+export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 150 } = {}) {
+  const ctx = { cipher: shop.extra.cipher }, nowS = Math.floor(Date.now() / 1000);
+  const rows = []; let token = '', pages = 0, total = null, order = '?', useFilter = !affNoFilter, truncated = false;
+  for (;;) {
+    const body = useFilter ? { create_time_ge: cutoff, create_time_lt: nowS + 60 } : {};
+    let d;
+    for (;;) {   // halaman pertama boleh menyesuaikan parameter; halaman berikutnya tidak
+      try { d = await call(t, ctx, 'POST', AFF_ORDERS, { page_size: affSize, ...(token ? { page_token: token } : {}) }, body); break; }
+      catch (e) {
+        const m = String(e.message);
+        if (pages === 0 && /page_?size/i.test(m) && affSize > 10) { affSize = affSize > 20 ? 20 : 10; continue; }
+        if (pages === 0 && useFilter && !NOT_PARAM.test(m)) { useFilter = false; affNoFilter = true; return fetchAffiliateOrders(t, shop, { cutoff, maxPages }); }
+        throw e;
+      }
+    }
+    pages++; if (d.total_count != null) total = Number(d.total_count);
+    const list = d.orders || [], times = list.map(o => Number(o.create_time)).filter(Number.isFinite);
+    if (order === '?' && times.length >= 2) order = times[0] >= times[times.length - 1] ? 'turun' : 'naik';
+    for (const o of list) {
+      if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan API)
+      const per = new Map();
+      for (const s of o.skus || []) {
+        const u = String(s.creator_username || '').trim().replace(/^@/, ''); if (!u) continue;
+        const actual = money(s.actual_paid_commission), est = money(s.estimated_paid_commission);
+        per.set(u, (per.get(u) || 0) + (actual > 0 ? actual : est));   // komisi sebenarnya bila sudah dibayar, kalau belum perkiraannya
+      }
+      if (!per.size) continue;
+      const [creator, commission] = [...per.entries()].sort((a, b) => b[1] - a[1])[0];   // satu pesanan = satu kreator (yang komisinya terbesar)
+      rows.push({ order_no: String(o.id), creator, commission });
+    }
+    token = d.next_page_token || '';
+    if (!token) break;
+    if (order === 'turun' && times.length && Math.min(...times) < cutoff) break;   // sisanya lebih tua dari jendela
+    if (pages >= maxPages) { truncated = true; break; }
+    await sleep(150);
+  }
+  return { rows, pages, total, order, filter: useFilter ? 'dikirim' : 'ditolak API', truncated };
+}
