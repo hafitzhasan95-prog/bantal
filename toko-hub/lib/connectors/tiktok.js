@@ -40,7 +40,16 @@ export async function refresh(t) {
 const tokens = d => ({ access: d.access_token, refresh: d.refresh_token, expires: d.access_token_expire_in, refreshExpires: d.refresh_token_expire_in, sellerName: d.seller_name,
   scopes: Array.isArray(d.granted_scopes) ? d.granted_scopes.map(x => String(x).slice(0, 80)).slice(0, 80) : undefined });
 
+// Galat sementara dari TikTok ("Internal error. Retry later", kode 36009003, batas laju, jaringan) diulang sampai 3 kali dengan jeda; galat lain langsung dilempar.
+// Semua panggilan di sini hanya membaca, jadi aman diulang; tanda tangan dan timestamp dihitung ulang tiap percobaan.
+const TRANSIENT = /Internal error|Retry later|try again|too many requests|rate limit|timed? ?out|ETIMEDOUT|ECONNRESET|fetch failed|Tidak bisa menghubungi/i;
 async function call(t, ctx, method, path, query = {}, bodyObj) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await callOnce(t, ctx, method, path, query, bodyObj); }
+    catch (e) { if (attempt >= 3 || !TRANSIENT.test(String(e.message))) throw e; await sleep(800 * attempt); }
+  }
+}
+async function callOnce(t, ctx, method, path, query = {}, bodyObj) {
   const params = { app_key: cfg.tiktok.appKey, timestamp: Math.floor(Date.now() / 1000), ...query };
   if (ctx.cipher && path !== '/authorization/202309/shops') params.shop_cipher = ctx.cipher;
   const body = bodyObj ? JSON.stringify(bodyObj) : '';
@@ -178,29 +187,39 @@ export async function probeAffiliate(t, shop) {
 //  - filter create_time_ge/lt dicoba; bila ditolak API, diulang tanpa filter dan dipotong di sisi kita;
 //  - page_size 50, turun ke 20 lalu 10 bila ditolak.
 const AFF_ORDERS = '/affiliate_seller/202410/orders/search';
-let affSize = 50, affNoFilter = false;   // ingatan per instance (hanya mempercepat; aman bila hilang)
+let affSize = 50, affNoFilter = false, affNoSort = false;   // ingatan per instance (hanya mempercepat; aman bila hilang)
 const money = o => { const n = Number(o && o.amount); return Number.isFinite(n) ? n : 0; };
-const NOT_PARAM = /permission|scope|auth|token|signature|izin|version/i;   // galat ini bukan soal parameter: jangan ulangi tanpa filter
-export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 150 } = {}) {
-  const ctx = { cipher: shop.extra.cipher }, nowS = Math.floor(Date.now() / 1000);
-  const rows = []; let token = '', pages = 0, total = null, order = '?', useFilter = !affNoFilter, truncated = false;
+// Galat yang BUKAN soal parameter (izin, tanda tangan, gangguan sementara): jangan buang filter/sort karenanya, langsung dilempar.
+const NOT_PARAM = /permission|scope|auth|token|signature|izin|version|Internal error|Retry later|rate limit|timed? ?out|Tidak bisa menghubungi/i;
+// Hasil di toko nyata: TikTok mengembalikan pesanan TERLAMA dulu dan menolak filter create_time_ge/lt. Tanpa urutan menurun, tiap sinkron menyisir seluruh riwayat
+// (±2.600 pesanan = 53 halaman, ±22 dtk). Karena itu dicoba sort_field/sort_order (urutan menurun => berhenti dini); bila ditolak/diabaikan, tetap benar tapi menyisir semua.
+// Pesan penolakan asli dari TikTok dicatat (paramNote) supaya nama parameter yang benar bisa dipelajari dari Catatan koneksi.
+export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, budgetMs = 120000 } = {}) {
+  const ctx = { cipher: shop.extra.cipher }, nowS = Math.floor(Date.now() / 1000), t0 = Date.now();
+  const rows = []; let token = '', pages = 0, total = null, order = '?', truncated = false, paramNote = '';
+  let useFilter = !affNoFilter, useSort = !affNoSort;
+  const note = m => { paramNote = (paramNote ? paramNote + ' / ' : '') + m.replace(/^[^:]*":\s*/, '').slice(0, 150); };
   for (;;) {
     const body = useFilter ? { create_time_ge: cutoff, create_time_lt: nowS + 60 } : {};
+    const query = { page_size: affSize, ...(useSort ? { sort_field: 'create_time', sort_order: 'DESC' } : {}), ...(token ? { page_token: token } : {}) };
     let d;
-    for (;;) {   // halaman pertama boleh menyesuaikan parameter; halaman berikutnya tidak
-      try { d = await call(t, ctx, 'POST', AFF_ORDERS, { page_size: affSize, ...(token ? { page_token: token } : {}) }, body); break; }
-      catch (e) {
-        const m = String(e.message);
-        if (pages === 0 && /page_?size/i.test(m) && affSize > 10) { affSize = affSize > 20 ? 20 : 10; continue; }
-        if (pages === 0 && useFilter && !NOT_PARAM.test(m)) { useFilter = false; affNoFilter = true; return fetchAffiliateOrders(t, shop, { cutoff, maxPages }); }
-        throw e;
-      }
+    try { d = await call(t, ctx, 'POST', AFF_ORDERS, query, body); }
+    catch (e) {
+      const m = String(e.message);
+      if (pages > 0 || NOT_PARAM.test(m)) throw e;   // hanya halaman pertama yang boleh menyesuaikan parameter
+      if (/page_?size/i.test(m) && affSize > 10) { affSize = affSize > 20 ? 20 : 10; continue; }
+      note(m);
+      if (useSort && /sort/i.test(m)) { useSort = false; affNoSort = true; continue; }
+      if (useFilter && /create_time|time/i.test(m)) { useFilter = false; affNoFilter = true; continue; }
+      if (useSort) { useSort = false; affNoSort = true; continue; }
+      if (useFilter) { useFilter = false; affNoFilter = true; continue; }
+      throw e;
     }
     pages++; if (d.total_count != null) total = Number(d.total_count);
     const list = d.orders || [], times = list.map(o => Number(o.create_time)).filter(Number.isFinite);
     if (order === '?' && times.length >= 2) order = times[0] >= times[times.length - 1] ? 'turun' : 'naik';
     for (const o of list) {
-      if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan API)
+      if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan/ditolak API)
       const per = new Map();
       for (const s of o.skus || []) {
         const u = String(s.creator_username || '').trim().replace(/^@/, ''); if (!u) continue;
@@ -214,8 +233,8 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 150 } =
     token = d.next_page_token || '';
     if (!token) break;
     if (order === 'turun' && times.length && Math.min(...times) < cutoff) break;   // sisanya lebih tua dari jendela
-    if (pages >= maxPages) { truncated = true; break; }
+    if (pages >= maxPages || Date.now() - t0 > budgetMs) { truncated = true; break; }
     await sleep(150);
   }
-  return { rows, pages, total, order, filter: useFilter ? 'dikirim' : 'ditolak API', truncated };
+  return { rows, pages, total, order, filter: useFilter ? 'dikirim' : 'ditolak API', sort: useSort ? 'dikirim' : 'ditolak API', truncated, paramNote };
 }

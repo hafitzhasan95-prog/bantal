@@ -79,7 +79,9 @@ async function syncAffiliate(shop, t) {
     const r = await tiktok.fetchAffiliateOrders(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, { cutoff });
     const p = await persistAffiliate(shop.id, r.rows);
     if (!r.truncated) await setSetting(doneKey, new Date().toISOString());
-    await logEvent('tiktok', 'afiliasi ' + shop.name, true, `${r.rows.length} pesanan afiliasi, ${p.linked} dihubungkan ke kreator, ${p.newCreators} kreator baru (halaman ${r.pages}, total_count TikTok ${r.total ?? '-'}, urutan ${r.order}, filter tanggal ${r.filter}${backfill ? ', riwayat penuh' : ''})` + (r.truncated ? ' | DIPOTONG batas halaman, akan dilanjutkan di sinkron berikutnya' : ''));
+    await logEvent('tiktok', 'afiliasi ' + shop.name, true, `${r.rows.length} pesanan afiliasi, ${p.linked} dihubungkan ke kreator, ${p.newCreators} kreator baru (halaman ${r.pages}, total_count TikTok ${r.total ?? '-'}, urutan ${r.order}, sort ${r.sort}, filter tanggal ${r.filter}${backfill ? ', riwayat penuh' : ''})`
+      + (r.paramNote ? ` | parameter ditolak TikTok: "${r.paramNote}"` : '')
+      + (r.truncated ? (r.order === 'naik' ? ' | PERINGATAN: terpotong pada urutan naik, pesanan terbaru bisa belum terhubung ke kreator' : ' | terpotong batas halaman, dilanjutkan di sinkron berikutnya') : ''));
     return { ok: true, pesananAfiliasi: r.rows.length, dihubungkan: p.linked, kreatorBaru: p.newCreators };
   } catch (e) {
     await logEvent('tiktok', 'afiliasi ' + shop.name, false, e.message);

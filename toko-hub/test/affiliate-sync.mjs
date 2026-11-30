@@ -19,7 +19,7 @@ const aff = (id, t, i) => {
 const recent = Array.from({ length: 120 }, (_, i) => aff(`AO-${i}`, now() - 600 - i * 3600, i));
 const old = Array.from({ length: 150 }, (_, i) => aff(`OLD-${i}`, now() - (100 + i) * 86400, 1000 + i));
 let AFF = recent, affCalls = 0;
-const M = { honorFilter: true, rejectFilter: false, maxPage: 100, fail: false };
+const M = { honorFilter: true, rejectFilter: false, maxPage: 100, fail: false, sort: 'none', flaky: 0 };   // sort: none = diabaikan diam-diam | honor = urutan menurun | reject = ditolak
 const verify = (u, body, hdr) => {
   const q = Object.fromEntries(u.searchParams); const sig = q.sign; delete q.sign; delete q.access_token;
   return crypto.createHmac('sha256', SECRET).update(SECRET + u.pathname + Object.keys(q).sort().map(k => k + q[k]).join('') + body + SECRET).digest('hex') === sig && hdr['x-tts-access-token'] === 'AT-PALSU';
@@ -31,6 +31,7 @@ const mock = http.createServer((req, res) => {
     if (P === '/api/v2/token/get') return out({ access_token: 'AT-PALSU', access_token_expire_in: now() + 3600, refresh_token: 'RT-PALSU', refresh_token_expire_in: now() + 86400 * 30 });
     if (!verify(u, b, req.headers)) return err(36004001, 'tanda tangan / token salah');
     if (P === '/authorization/202309/shops') return out({ shops: [{ id: 'S1', name: 'Toko Palsu TikTok', cipher: 'CIPHER1', region: 'ID' }] });
+    if (P === '/order/202309/orders/search' && M.flaky > 0) { M.flaky--; return err(36009003, 'Internal error. Retry later. If the issue persists, contact platform support and provide the response request_id.'); }
     if (P === '/order/202309/orders/search') return out({ orders: recent.slice(0, 100).map(o => ({ id: o.id, status: 'COMPLETED', create_time: o.create_time, payment: { sub_total: '50000' }, line_items: [{ seller_sku: 'SKU-A', product_name: 'Barang A', quantity: 1, sale_price: '50000' }] })), next_page_token: '' });
     if (P === '/finance/202309/statements') return out({ statements: [] });
     if (P === '/product/202309/products/search') return out({ products: [], next_page_token: '' });
@@ -41,7 +42,10 @@ const mock = http.createServer((req, res) => {
       if (size > M.maxPage) return err(12052001, 'Invalid parameter: page_size exceeds the maximum allowed');
       let body = {}; try { body = JSON.parse(b || '{}'); } catch {}
       if ('create_time_ge' in body && M.rejectFilter) return err(12052002, 'Invalid parameter: create_time_ge is not supported');
+      const sortP = u.searchParams.get('sort_order');
+      if (sortP && M.sort === 'reject') return err(12052003, 'Invalid parameter: sort_order is not supported');
       let list = AFF; if ('create_time_ge' in body && M.honorFilter) list = list.filter(o => o.create_time >= body.create_time_ge && o.create_time < body.create_time_lt);
+      if (!(sortP === 'DESC' && M.sort === 'honor')) list = [...list].reverse();   // alami: TERLAMA dulu, seperti API asli di toko nyata
       const off = Number(u.searchParams.get('page_token') || 0);
       return out({ orders: list.slice(off, off + size), total_count: list.length, next_page_token: off + size < list.length ? String(off + size) : '' });
     }
@@ -72,7 +76,7 @@ try {
 
   await ok('sinkron pertama menarik riwayat penuh dan mencatat statistiknya (halaman, total_count, urutan, filter)', async () => {
     const l = (await afLog())[0]; assert.ok(l.ok, l.msg);
-    assert.match(l.msg, /119 pesanan afiliasi, 99 dihubungkan ke kreator, 6 kreator baru/); assert.match(l.msg, /halaman 3, total_count TikTok 120, urutan turun, filter tanggal dikirim, riwayat penuh/);
+    assert.match(l.msg, /119 pesanan afiliasi, 99 dihubungkan ke kreator, 6 kreator baru/); assert.match(l.msg, /halaman 3, total_count TikTok 120, urutan naik, sort dikirim, filter tanggal dikirim, riwayat penuh/);
   });
   await ok('kreator dibuat dari creator_username; yang sudah dicatat manual dicocokkan (huruf besar-kecil & "@" diabaikan), tanpa duplikat', async () => {
     const h = (await q('SELECT handle FROM creators ORDER BY handle')).map(r => r.handle);
@@ -98,18 +102,34 @@ try {
     assert.equal((await q('SELECT COUNT(*)::int AS n FROM creators'))[0].n, 7);
     assert.doesNotMatch((await afLog())[0].msg, /riwayat penuh/, 'sinkron berikutnya hanya 35 hari');
   });
-  await ok('urutan menurun: berhenti dini setelah halaman yang sudah lebih tua dari jendela (filter tanggal diabaikan API)', async () => {
-    AFF = recent.concat(old); M.honorFilter = false; affCalls = 0;
+  await ok('sort menurun diterima: berhenti dini setelah halaman yang sudah lebih tua dari jendela (filter tanggal diabaikan API)', async () => {
+    AFF = recent.concat(old); M.honorFilter = false; M.sort = 'honor'; affCalls = 0;
     const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r));
     assert.equal(affCalls, 3, `270 pesanan = 6 halaman; harus berhenti di halaman ke-3, panggilan: ${affCalls}`);
     assert.equal((await q('SELECT COUNT(*)::int AS n FROM orders WHERE creator_id IS NOT NULL'))[0].n, 99, 'pesanan lama (di luar jendela) tidak mengubah apa pun');
   });
-  await ok('filter tanggal ditolak API: otomatis diulang tanpa filter dan tetap berhasil', async () => {
-    M.rejectFilter = true; const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r));
-    assert.match((await afLog())[0].msg, /filter tanggal ditolak API/);
+  await ok('API mengabaikan sort (urutan naik, seperti toko nyata): menyisir semua halaman, hasil tetap benar', async () => {
+    M.sort = 'none'; affCalls = 0; const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r)); assert.equal(r.afiliasi.dihubungkan, 99);
+    assert.equal(affCalls, 6, `270 pesanan = 6 halaman tanpa berhenti dini, panggilan: ${affCalls}`); assert.match((await afLog())[0].msg, /urutan naik/);
+  });
+  await ok('sort ditolak API: dilepas otomatis, tetap berhasil, dan pesan penolakan asli TikTok dicatat untuk dipelajari', async () => {
+    M.sort = 'reject'; const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r)); const m = (await afLog())[0].msg;
+    assert.match(m, /sort ditolak API/); assert.match(m, /parameter ditolak TikTok: "Invalid parameter: sort_order is not supported/);
+  });
+  await ok('filter tanggal ditolak API: otomatis diulang tanpa filter, tetap berhasil, dan pesan penolakannya dicatat', async () => {
+    M.rejectFilter = true; const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r)); const m = (await afLog())[0].msg;
+    assert.match(m, /filter tanggal ditolak API/); assert.match(m, /parameter ditolak TikTok: "Invalid parameter: create_time_ge is not supported/);
   });
   await ok('page_size dibatasi API: turun otomatis (50 -> 20) dan tetap berhasil', async () => {
     M.maxPage = 20; const r = await sync(); assert.equal(r.afiliasi.ok, true, JSON.stringify(r)); assert.equal(r.afiliasi.dihubungkan, 99);
+  });
+  await ok('galat sementara TikTok ("Internal error. Retry later", kode 36009003) diulang otomatis dan sinkron tetap berhasil', async () => {
+    M.flaky = 2; const r = await sync(); assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(M.flaky, 0, 'kedua galat sementara harus sudah dilewati lewat ulangan');
+  });
+  await ok('galat sementara yang menetap: menyerah setelah 3 percobaan, toko ditandai bermasalah, lalu pulih di sinkron berikutnya', async () => {
+    M.flaky = 5; const r = await sync(); assert.equal(r.ok, false); assert.match(r.error, /36009003/); assert.equal(M.flaky, 2, 'tepat 3 percobaan (5 - 3)');
+    assert.ok((await get('/api/shops')).j[0].last_error, 'harus tampil bermasalah');
+    M.flaky = 0; assert.equal((await sync()).ok, true); assert.equal((await get('/api/shops')).j[0].last_error, null, 'pulih setelah sinkron berhasil');
   });
   await ok('izin afiliasi dicabut: sinkron pesanan tetap berhasil, toko TIDAK ditandai bermasalah, galat tercatat jelas', async () => {
     M.fail = true; const r = await sync(); assert.equal(r.ok, true); assert.equal(r.afiliasi.ok, false);
