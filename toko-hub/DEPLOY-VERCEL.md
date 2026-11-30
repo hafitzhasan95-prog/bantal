@@ -1,0 +1,70 @@
+# Memasang Toko Hub di Vercel
+
+Toko Hub di folder ini sudah disusun ulang untuk Vercel: tidak ada lagi file database/kunci di disk, tidak ada keadaan di memori proses, dan tidak ada proses yang berjalan terus. Rinciannya:
+
+| Dulu (server biasa) | Sekarang (Vercel) |
+|---|---|
+| SQLite di `data/tokohub.db` | **Postgres** (Neon lewat Vercel Marketplace), alamatnya di `DATABASE_URL` |
+| Kunci enkripsi di `data/.key` | **`APP_SECRET`** (Environment Variable); kunci sesi & pengaburan pembeli diturunkan darinya |
+| `server.js` berjalan terus | Fungsi `api/index.js` (semua `/api/*`, `/auth/*`); file statis `public/` dilayani CDN |
+| `setInterval` untuk sinkron | **Jadwal Vercel** (`schedules` di `vercel.json`) memanggil fungsi privat `api/cron-sync.js` tiap jam |
+| Pembatas login, state OAuth, log koneksi, kunci sinkron di memori | Semuanya di tabel database (berlaku untuk semua instance) |
+| Unggah Excel sampai 40 MB dalam satu permintaan | Dipecah otomatis jadi potongan 3 MB (batas badan permintaan Vercel **4,5 MB**), digabung di server |
+
+> **Penting:** repositori ini juga berisi dasbor HTML lain (di akar). Toko Hub harus dipasang sebagai **proyek Vercel terpisah** dengan **Root Directory `toko-hub`**, supaya tidak mengganggu situs yang sudah ada. File `.vercelignore` di akar repositori dimaksudkan agar folder `toko-hub/` tidak ikut terpublikasi oleh proyek yang lama. **Belum terverifikasi** untuk deploy lewat Git: setelah perubahan ini masuk ke cabang utama, buka `https://<domain-situs-lama>/toko-hub/package.json`; harus 404. Jika file terunduh, jangan lanjutkan sebelum diperbaiki.
+
+## Langkah pasang (sekitar 10 menit)
+
+1. **Siapkan dua nilai rahasia** (simpan di pengelola kata sandi):
+   - `APP_SECRET`: jalankan `openssl rand -hex 32` (64 karakter heksadesimal). **Jangan diganti setelah dipakai**: token toko yang sudah tersimpan jadi tidak terbaca dan semua orang keluar.
+   - `APP_PASSWORD`: kode pengaturan awal pilihan Anda. Dipakai **sekali** untuk membuat akun Pemilik pertama.
+2. **Buat proyek di Vercel**: *Add New → Project* → pilih repositori ini → **Root Directory: `toko-hub`** → Framework Preset: **Other** (build dan output sudah diatur di `vercel.json`). Di bagian *Environment Variables* isi `APP_SECRET` dan `APP_PASSWORD`, lalu *Deploy*.
+3. **Tambahkan database**: di proyek itu buka tab **Storage → Create Database → Neon (Postgres)**, hubungkan ke proyek. Variabel `DATABASE_URL` terisi otomatis. Lalu **Redeploy** (Deployments → ⋯ → Redeploy).
+   - Hubungkan ke lingkungan **Production saja**, atau beri Preview cabang Neon sendiri. Kalau tidak, deployment pratinjau akan memakai database produksi.
+   - Letakkan fungsi di wilayah yang sama dengan database Anda (Settings → Functions → Region) supaya tiap kueri cepat.
+4. **Buka alamat proyek**. Halaman *Pengaturan awal* meminta kode: isi `APP_PASSWORD`. Buat akun Pemilik, aktifkan verifikasi 2 langkah, dan ikuti *Panduan mulai* di halaman Ringkasan. Aplikasi berisi data contoh sampai Anda menghapusnya (menu Toko).
+5. **(Untuk login toko TikTok/Shopee)** isi `BASE_URL` dengan alamat yang akan didaftarkan (mis. domain sendiri `https://toko.namaanda.com`), isi kunci marketplace (lihat tabel di bawah), *Redeploy*, lalu daftarkan `BASE_URL/auth/tiktok/callback` dan `BASE_URL/auth/shopee/callback` di portal masing-masing. Tanpa `BASE_URL`, alamat bawaan adalah domain produksi proyek.
+
+Kalau salah satu variabel wajib belum diisi, aplikasi tidak diam: halaman menampilkan pesan yang menyebut **nama** variabelnya (tidak pernah nilainya).
+
+## Variabel lingkungan
+
+| Variabel | Wajib | Isi |
+|---|---|---|
+| `DATABASE_URL` | ya | Terisi otomatis oleh integrasi Neon. (`POSTGRES_URL` juga dikenali.) |
+| `APP_SECRET` | ya | 64 karakter heksadesimal. Jangan diganti setelah dipakai. |
+| `APP_PASSWORD` | ya (di Vercel) | Kode pengaturan awal, sekali pakai. |
+| `BASE_URL` | untuk login toko | Alamat publik `https://...` yang didaftarkan di TikTok/Shopee. |
+| `TIKTOK_APP_KEY`, `TIKTOK_APP_SECRET`, `TIKTOK_SERVICE_ID` | untuk TikTok | Dari Partner Center. |
+| `SHOPEE_PARTNER_ID`, `SHOPEE_PARTNER_KEY`, `SHOPEE_HOST` | untuk Shopee | Dari Shopee Open Platform (`SHOPEE_HOST` opsional, untuk sandbox). |
+| `ALLOWED_IPS` | opsional | Membatasi **API** ke IP tertentu. Halaman statis tetap terbuka; untuk pembatasan penuh pakai Vercel Firewall. |
+| `TRUST_PROXY_HOPS` | opsional | Otomatis 1 di Vercel. |
+
+## Sinkron terjadwal
+
+`vercel.json` mendefinisikan jadwal `sync-toko` (`0 * * * *`, tiap jam) yang memanggil fungsi privat `api/cron-sync.js` (tidak punya alamat publik, hanya penjadwal Vercel yang bisa memanggil). Fungsi itu menyinkronkan semua toko lalu membersihkan data sementara (batas login lama, state OAuth, potongan unggahan). Aman jika jalan ganda: kunci pinjaman di database mencegah tumpang tindih.
+- Lihat/jalankan manual di dashboard: proyek → **Schedules**.
+- Jadwal Vercel masih **beta**. Pada paket Hobby, selang terpendek 15 menit (jam tayang digeser acak sampai 15 menit). Tombol *Sinkronkan semua* di menu Toko tetap tersedia kapan saja.
+- Satu permintaan fungsi dibatasi **300 detik** (paket Hobby). Sinkron berjalan toko demi toko dan tiap toko disimpan sendiri-sendiri, jadi jika satu putaran terpotong, toko yang sudah selesai tetap tersimpan.
+
+## Cadangan dan data
+
+- Data ada di Postgres, bukan di Vercel. Aktifkan cadangan/PITR sesuai paket Neon Anda, dan sesekali ekspor dengan `pg_dump "$DATABASE_URL" > cadangan.sql`.
+- Data lama dari versi SQLite (`data/tokohub.db`) **tidak ikut dipindah**; pasang baru lalu impor ulang file Seller Center / hubungkan ulang toko. (Token toko lama tidak bisa dibaca karena kuncinya berbeda.)
+
+## Apa yang sudah diuji, dan apa yang belum
+
+Sudah diuji di mesin pengembangan (Postgres 16, Node 22), bukan di Vercel:
+- Semua **52 tes lama** (44 fitur/keamanan + 8 alur TikTok) lulus di Postgres, ditambah **22 tes baru** (unggah terpecah, beberapa instance, lingkungan Vercel, jadwal): total 74. Selain itu **15 laporan** (beranda, produk, iklan, peringatan, analisa, kreator, dll.) menghasilkan angka **identik** dengan versi SQLite sebelum dipindah.
+- Beberapa instance yang berbagi satu database: sesi, batas login, state OAuth, kunci sinkron, dan pembuatan skema serentak berperilaku sebagai satu aplikasi.
+- Fungsi `api/index.js` dijalankan dengan env menyerupai Vercel (`VERCEL=1`): IP klien, cookie `Secure`, pesan kesalahan konfigurasi, tanpa membocorkan galat database.
+- Fungsi jadwal `api/cron-sync.js` dipanggil dengan permintaan CloudEvent buatan.
+- Unggah Excel 14 MB (22.000 pesanan) lewat browser sungguhan (Playwright), terpecah 5 potongan, selesai ±2 detik di sisi server.
+
+**Belum diuji (butuh deploy sungguhan, dan akan terlihat di deployment pertama):**
+- Perilaku routing Vercel: aturan `rewrites` ke `api/index` dan `req.url` yang tetap berisi alamat asli. Cara cek: buka `/healthz` (harus `ok`), lalu `/api/setup-state` (harus JSON).
+- Jadwal Vercel (beta) dan koneksi ke Neon dari fungsi Vercel (memakai `pg` + `attachDatabasePool`).
+- Konfigurasi `vercel.json` belum divalidasi oleh Vercel CLI (tidak ada akses akun dari lingkungan pengembangan).
+- Integrasi TikTok/Shopee dengan akun asli: sama seperti sebelumnya, kodenya ditulis dari dokumentasi publik dan belum diuji toko asli (lihat `PANDUAN-API.md`).
+
+Jika `/healthz` ok tetapi `/api/...` mengembalikan 404, kirim tangkapan layar tab *Functions* dan *Runtime Logs* proyek Anda.

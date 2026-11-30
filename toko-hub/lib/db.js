@@ -1,0 +1,264 @@
+// Lapisan database: Postgres (Neon lewat Vercel Marketplace, atau Postgres biasa).
+// Sebelumnya SQLite di file lokal; di Vercel filesystem bersifat sementara, jadi semua keadaan (data, kunci, sesi, batas percobaan masuk,
+// state OAuth, kunci sinkron) kini disimpan di database agar semua instance fungsi melihat hal yang sama.
+import pg from 'pg';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { attachDatabasePool } from '@vercel/functions';
+import { cfg, ROOT, ConfigError } from './env.js';
+
+// Kolom bigint/numeric dikembalikan sebagai angka JS (COUNT, SUM bilangan bulat, dst.). Semua nilai uang memakai DOUBLE PRECISION, sama seperti SQLite sebelumnya.
+pg.types.setTypeParser(20, v => Number(v));
+pg.types.setTypeParser(1700, v => Number(v));
+
+// ---------- Kunci (dari APP_SECRET; di Vercel tidak ada disk untuk menyimpannya) ----------
+let _keys;
+function keys() {
+  if (_keys) return _keys;
+  let key;
+  if (cfg.secret) {
+    if (!/^[0-9a-fA-F]{64}$/.test(cfg.secret)) throw new ConfigError('APP_SECRET harus 64 karakter heksadesimal. Buat dengan: openssl rand -hex 32');
+    key = Buffer.from(cfg.secret, 'hex');
+  } else if (cfg.production) {
+    throw new ConfigError('APP_SECRET belum diisi (kunci enkripsi token toko dan sesi login). Buat dengan: openssl rand -hex 32, lalu simpan di Environment Variables.');
+  } else {   // hanya untuk menjalankan di komputer sendiri tanpa .env
+    const dir = path.join(ROOT, 'data'), f = path.join(dir, '.key');
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+    key = Buffer.from(fs.readFileSync(f, 'utf8').trim(), 'hex');
+  }
+  const h = label => crypto.createHash('sha256').update(key).update(label).digest();
+  return (_keys = { key, buyer: h('buyer'), session: h('session') });
+}
+// Kunci khusus untuk menyamarkan identitas pembeli (HMAC satu arah): nama asli pembeli tidak pernah disimpan
+export const buyerKey = () => keys().buyer;
+export const sessionSecret = () => keys().session;
+
+export function encrypt(obj) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', keys().key, iv);
+  const enc = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
+  return [iv, c.getAuthTag(), enc].map(b => b.toString('base64')).join('.');
+}
+export function decrypt(s) {
+  if (!s) return null;
+  const [iv, tag, enc] = s.split('.').map(x => Buffer.from(x, 'base64'));
+  const d = crypto.createDecipheriv('aes-256-gcm', keys().key, iv);
+  d.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([d.update(enc), d.final()]).toString('utf8'));
+}
+
+// ---------- Koneksi ----------
+let pool;
+export function getPool() {
+  if (pool) return pool;
+  if (!cfg.databaseUrl) throw new ConfigError('DATABASE_URL belum diisi (alamat database Postgres). Di Vercel: tab Storage → tambahkan Neon Postgres ke proyek ini.');
+  pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: Number(process.env.DB_POOL_MAX || 10), idleTimeoutMillis: 10000, connectionTimeoutMillis: 15000 });
+  pool.on('error', e => console.error('db pool:', e.message));
+  if (cfg.onVercel) { try { attachDatabasePool(pool); } catch (e) { console.error('attachDatabasePool:', e.message); } }   // menutup koneksi menganggur sebelum instance Fluid tertidur
+  return pool;
+}
+export async function closePool() { if (pool) { const p = pool; pool = null; readyP = null; await p.end(); } }
+
+// "?" -> "$1, $2, ..." (melewati teks di dalam tanda kutip) agar SQL tetap mudah dibaca
+export function toPg(sql) {
+  let out = '', n = 0, q = false;
+  for (const ch of sql) {
+    if (ch === "'") q = !q;
+    out += ch === '?' && !q ? '$' + ++n : ch;
+  }
+  return out;
+}
+
+// Antarmuka yang sama dipakai di luar maupun di dalam transaksi
+const bind = (client, wait) => ({
+  async query(sql, params = []) { if (wait) await wait(); return client().query(sql, params); },
+  async all(sql, params = []) { return (await this.query(toPg(sql), params)).rows; },
+  async get(sql, params = []) { return (await this.query(toPg(sql), params)).rows[0]; },
+  async run(sql, params = []) { const r = await this.query(toPg(sql), params); return { changes: r.rowCount, rows: r.rows }; },
+});
+export const db = bind(() => getPool(), () => ready());
+
+export async function tx(fn) {
+  await ready();
+  const c = await getPool().connect();
+  try {
+    await c.query('BEGIN');
+    const r = await fn(bind(() => c));
+    await c.query('COMMIT');
+    return r;
+  } catch (e) { try { await c.query('ROLLBACK'); } catch { /* koneksi sudah putus */ } throw e; }
+  finally { c.release(); }
+}
+
+// Sisip banyak baris sekaligus (satu perjalanan ke database per ~ribuan baris, bukan satu per baris).
+export async function insertMany(d, table, cols, rows, { conflict = '', returning = '' } = {}) {
+  const out = [];
+  if (!rows.length) return out;
+  const per = Math.max(1, Math.floor(30000 / cols.length));
+  for (let i = 0; i < rows.length; i += per) {
+    const params = [];
+    const values = rows.slice(i, i + per).map(r => '(' + cols.map(c => { params.push(r[c] === undefined ? null : r[c]); return '$' + params.length; }).join(',') + ')').join(',');
+    const res = await d.query(`INSERT INTO ${table}(${cols.join(',')}) VALUES ${values} ${conflict} ${returning ? 'RETURNING ' + returning : ''}`, params);
+    if (returning) out.push(...res.rows);
+  }
+  return out;
+}
+// Setelah muat massal Postgres belum punya statistik tabel baru dan bisa memilih rencana kueri yang sangat lambat; ANALYZE memperbaikinya segera (ringan, tidak mengunci baca/tulis).
+export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' + tables.join(', ')); } catch (e) { console.error('analyze:', e.message); } }
+export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
+
+// ---------- Skema ----------
+const SCHEMA_VERSION = 1;
+const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS shops(
+  id SERIAL PRIMARY KEY,
+  platform TEXT NOT NULL CHECK(platform IN ('tiktok','shopee')),
+  name TEXT NOT NULL,
+  external_id TEXT,
+  token_enc TEXT,                 -- access/refresh token (terenkripsi)
+  token_expires BIGINT,           -- epoch detik
+  extra TEXT,                     -- JSON (shop_cipher, dll)
+  demo INTEGER DEFAULT 0,
+  last_sync TEXT,
+  last_error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_shops_ext ON shops(platform, external_id);
+CREATE TABLE IF NOT EXISTS products(
+  id SERIAL PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
+  hpp DOUBLE PRECISION,           -- modal per unit; NULL = belum diisi
+  stock INTEGER,
+  min_stock INTEGER DEFAULT 10,
+  UNIQUE(shop_id, sku)
+);
+CREATE TABLE IF NOT EXISTS creators(
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  handle TEXT,
+  platform TEXT DEFAULT 'tiktok',
+  followers BIGINT,
+  niche TEXT,
+  contact TEXT,
+  status TEXT DEFAULT 'prospek',
+  commission_pct DOUBLE PRECISION,
+  notes TEXT,
+  demo INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT to_char(timezone('utc', now()), 'YYYY-MM-DD')
+);
+CREATE TABLE IF NOT EXISTS orders(
+  id SERIAL PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  order_no TEXT NOT NULL,
+  day TEXT NOT NULL,              -- tanggal pesanan YYYY-MM-DD
+  status TEXT NOT NULL,           -- selesai | dikirim | batal | proses
+  gross DOUBLE PRECISION NOT NULL,-- nilai barang (omzet)
+  settled DOUBLE PRECISION,       -- uang yang benar-benar cair (NULL = belum)
+  settled_day TEXT,
+  creator_id INTEGER REFERENCES creators(id) ON DELETE SET NULL,
+  commission DOUBLE PRECISION DEFAULT 0,
+  ad_deduct DOUBLE PRECISION DEFAULT 0,   -- isi saldo iklan yang sudah dipotong dari pencairan
+  pay_method TEXT, cancel_reason TEXT, hour INTEGER, list_value DOUBLE PRECISION, fees TEXT, buyer_hash TEXT,
+  source TEXT DEFAULT 'api',      -- api | file | file-sebagian
+  UNIQUE(shop_id, order_no)
+);
+CREATE INDEX IF NOT EXISTS ix_orders_shop_day ON orders(shop_id, day);
+CREATE INDEX IF NOT EXISTS ix_orders_shop_settled ON orders(shop_id, settled_day);
+CREATE INDEX IF NOT EXISTS ix_orders_creator ON orders(creator_id);
+CREATE TABLE IF NOT EXISTS order_items(
+  id SERIAL PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  sku TEXT NOT NULL,
+  name TEXT,
+  qty INTEGER NOT NULL,
+  price DOUBLE PRECISION NOT NULL,-- harga satuan
+  list_price DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);
+CREATE TABLE IF NOT EXISTS ad_spend(
+  id SERIAL PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  sku TEXT NOT NULL DEFAULT '',   -- '' = tingkat toko
+  spend DOUBLE PRECISION NOT NULL,
+  ad_revenue DOUBLE PRECISION DEFAULT 0,
+  source TEXT DEFAULT 'manual',
+  UNIQUE(shop_id, day, sku)
+);
+CREATE TABLE IF NOT EXISTS samples(
+  id SERIAL PRIMARY KEY,
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  shop_id INTEGER REFERENCES shops(id) ON DELETE SET NULL,
+  sku TEXT,
+  product_name TEXT,
+  qty INTEGER DEFAULT 1,
+  cost DOUBLE PRECISION DEFAULT 0,-- total HPP sampel
+  sent_day TEXT NOT NULL,
+  status TEXT DEFAULT 'dikirim',  -- dikirim | diterima | sudah_posting | tidak_posting
+  post_url TEXT,
+  posted_day TEXT
+);
+CREATE TABLE IF NOT EXISTS users(
+  id SERIAL PRIMARY KEY,
+  username TEXT NOT NULL,         -- selalu huruf kecil (dirapikan di aplikasi); keunikan dijaga lower(username)
+  name TEXT NOT NULL,
+  role TEXT NOT NULL,             -- pemilik | admin | pembaca | staf_kreator
+  pass_hash TEXT NOT NULL,        -- scrypt
+  active INTEGER DEFAULT 1,
+  sv INTEGER DEFAULT 1,           -- versi sesi: dinaikkan agar semua sesi lama tidak berlaku
+  must_change INTEGER DEFAULT 0,  -- wajib ganti kata sandi saat masuk berikutnya
+  totp_enc TEXT,                  -- rahasia verifikasi 2 langkah (terenkripsi)
+  totp_on INTEGER DEFAULT 0,
+  totp_last BIGINT DEFAULT 0,     -- langkah waktu terakhir yang dipakai (cegah pemakaian ulang kode)
+  created_at TEXT DEFAULT ${NOW_TS},
+  last_login TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username ON users(lower(username));
+CREATE TABLE IF NOT EXISTS audit(
+  id SERIAL PRIMARY KEY,
+  at TEXT DEFAULT ${NOW_TS},
+  user_id INTEGER, username TEXT, ip TEXT,
+  action TEXT NOT NULL, detail TEXT
+);
+-- Keadaan yang dulu disimpan di memori proses (tidak bisa dibagi antar-instance di Vercel):
+CREATE TABLE IF NOT EXISTS rate_limits(k TEXT PRIMARY KEY, n INTEGER NOT NULL, t BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, created BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS conn_events(id SERIAL PRIMARY KEY, t TEXT NOT NULL, src TEXT, step TEXT, ok INTEGER, msg TEXT);
+CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, held_until BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS upload_chunks(    -- unggahan Excel besar dipecah (batas badan permintaan Vercel 4,5 MB)
+  upload_id TEXT NOT NULL, idx INTEGER NOT NULL, user_id INTEGER, data BYTEA NOT NULL, created BIGINT NOT NULL,
+  PRIMARY KEY(upload_id, idx)
+);
+`;
+
+let readyP;
+function ready() { return readyP ||= migrate().catch(e => { readyP = null; throw e; }); }
+async function migrate() {
+  const c = await getPool().connect();
+  try {
+    const ex = (await c.query("SELECT to_regclass('public.settings') AS t")).rows[0].t;
+    if (ex) { const v = (await c.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0]?.value; if (Number(v) >= SCHEMA_VERSION) return; }
+    await c.query('SELECT pg_advisory_lock(727301)');   // beberapa instance yang baru menyala tidak saling menabrak
+    try {
+      await c.query(SCHEMA_SQL);
+      await c.query("INSERT INTO settings(k,value) VALUES('schema_version',$1) ON CONFLICT(k) DO UPDATE SET value=excluded.value", [String(SCHEMA_VERSION)]);
+    } finally { await c.query('SELECT pg_advisory_unlock(727301)'); }
+  } finally { c.release(); }
+}
+export const ensureSchema = ready;
+
+// ---------- Kunci pinjaman (mencegah sinkron berjalan ganda di beberapa instance) ----------
+export async function acquireLock(name, ttlMs) {
+  const now = Date.now();
+  const r = await db.run('INSERT INTO locks(name, held_until) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET held_until=excluded.held_until WHERE locks.held_until < ? RETURNING name', [name, now + ttlMs, now]);
+  return r.rows.length > 0;
+}
+export const releaseLock = name => db.run('DELETE FROM locks WHERE name=?', [name]);
+
+export const getSetting = async k => (await db.get('SELECT value FROM settings WHERE k=?', [k]))?.value ?? null;
+export const setSetting = (k, v) => db.run('INSERT INTO settings(k,value) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET value=excluded.value', [k, String(v)]);

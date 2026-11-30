@@ -1,0 +1,114 @@
+// TikTok Shop Partner API (versi 202309).
+// PENTING: Kode ini ditulis berdasarkan dokumentasi publik, BELUM diuji dengan akun toko asli.
+// Bagian yang paling mungkin perlu disesuaikan sudah diberi tanda  // CEK:
+// Jika ada error, kirimkan pesan error / contoh respons ke saya, lalu kita sesuaikan.
+import crypto from 'node:crypto';
+import { cfg } from '../env.js';
+import { getJson, sleep } from './http.js';
+import { toDay } from '../dates.js';
+
+const API = process.env.TIKTOK_API_BASE || 'https://open-api.tiktokglobalshop.com';     // (variabel ini hanya untuk tes otomatis)
+const AUTH = process.env.TIKTOK_AUTH_BASE || 'https://auth.tiktok-shops.com';
+
+export const configured = () => !!(cfg.tiktok.appKey && cfg.tiktok.appSecret && cfg.tiktok.serviceId);
+
+export function authUrl(state) {
+  return `https://services.tiktokshop.com/open/authorize?service_id=${encodeURIComponent(cfg.tiktok.serviceId)}&state=${encodeURIComponent(state)}`;
+}
+
+export function sign(path, params, body, secret = cfg.tiktok.appSecret) {
+  const keys = Object.keys(params).filter(k => k !== 'sign' && k !== 'access_token').sort();
+  const base = secret + path + keys.map(k => k + params[k]).join('') + (body || '') + secret;
+  return crypto.createHmac('sha256', secret).update(base).digest('hex');
+}
+
+function unwrap(j, what) {
+  if (j.code !== 0) throw new Error(`TikTok Shop menolak permintaan "${what}": ${j.message || 'kode ' + j.code} (kode ${j.code})`);
+  return j.data || {};
+}
+
+export async function exchangeCode(code) {
+  const u = `${AUTH}/api/v2/token/get?app_key=${cfg.tiktok.appKey}&app_secret=${cfg.tiktok.appSecret}&auth_code=${encodeURIComponent(code)}&grant_type=authorized_code`;
+  const d = unwrap(await getJson(u), 'tukar kode login');
+  return tokens(d);
+}
+export async function refresh(t) {
+  const u = `${AUTH}/api/v2/token/refresh?app_key=${cfg.tiktok.appKey}&app_secret=${cfg.tiktok.appSecret}&refresh_token=${encodeURIComponent(t.refresh)}&grant_type=refresh_token`;
+  return tokens(unwrap(await getJson(u), 'perpanjang akses'));
+}
+const tokens = d => ({ access: d.access_token, refresh: d.refresh_token, expires: d.access_token_expire_in, refreshExpires: d.refresh_token_expire_in, sellerName: d.seller_name });
+
+async function call(t, ctx, method, path, query = {}, bodyObj) {
+  const params = { app_key: cfg.tiktok.appKey, timestamp: Math.floor(Date.now() / 1000), ...query };
+  if (ctx.cipher && path !== '/authorization/202309/shops') params.shop_cipher = ctx.cipher;
+  const body = bodyObj ? JSON.stringify(bodyObj) : '';
+  params.sign = sign(path, params, body);
+  const qs = new URLSearchParams(params).toString();
+  const j = await getJson(`${API}${path}?${qs}`, { method, headers: { 'content-type': 'application/json', 'x-tts-access-token': t.access }, body: body || undefined });
+  return unwrap(j, path);
+}
+
+export async function listShops(t) {
+  const d = await call(t, {}, 'GET', '/authorization/202309/shops');
+  return (d.shops || []).map(s => ({ externalId: String(s.id), name: s.name || s.code || 'Toko TikTok', cipher: s.cipher, region: s.region }));
+}
+
+const STATUS = { COMPLETED: 'selesai', DELIVERED: 'dikirim', IN_TRANSIT: 'dikirim', AWAITING_COLLECTION: 'proses', AWAITING_SHIPMENT: 'proses', ON_HOLD: 'proses', UNPAID: 'batal', CANCELLED: 'batal', PARTIALLY_SHIPPING: 'proses' };
+
+export async function fetchAll(t, shop, from, to) {
+  const ctx = { cipher: shop.extra.cipher };
+  const out = { orders: [], products: [], ads: [] };
+  const t0 = Math.floor(Date.parse(from + 'T00:00:00+07:00') / 1000), t1 = Math.floor(Date.parse(to + 'T23:59:59+07:00') / 1000) + 1;
+
+  // 1) Pesanan
+  let pageToken = '';
+  do {
+    const d = await call(t, ctx, 'POST', '/order/202309/orders/search', { page_size: 50, sort_field: 'create_time', sort_order: 'DESC', ...(pageToken ? { page_token: pageToken } : {}) }, { create_time_ge: t0, create_time_lt: t1 });
+    for (const o of d.orders || []) {
+      const items = new Map();
+      // CEK: pada versi 202309 tiap unit barang biasanya muncul sebagai satu baris line_items
+      for (const li of o.line_items || []) {
+        const sku = li.seller_sku || li.sku_id || String(li.product_id);
+        const it = items.get(sku) || { sku, name: li.product_name, qty: 0, price: Number(li.sale_price || li.original_price || 0) };
+        it.qty += Number(li.quantity || 1); items.set(sku, it);
+      }
+      const pay = o.payment || {};
+      out.orders.push({
+        order_no: String(o.id), day: toDay(new Date(o.create_time * 1000)), status: STATUS[o.status] || 'proses',
+        gross: Number(pay.sub_total ?? pay.total_amount ?? 0), settled: null, settled_day: null, items: [...items.values()],
+      });
+    }
+    pageToken = d.next_page_token || '';
+    await sleep(150);
+  } while (pageToken);
+
+  // 2) Pencairan (statement). CEK: nama field & endpoint transaksi per statement
+  try {
+    const byOrder = new Map(out.orders.map(o => [o.order_no, o]));
+    const st = await call(t, ctx, 'GET', '/finance/202309/statements', { page_size: 100, sort_field: 'statement_time', statement_time_ge: t0, statement_time_lt: t1 });
+    for (const s of st.statements || []) {
+      const sday = toDay(new Date(Number(s.statement_time) * 1000));
+      const tr = await call(t, ctx, 'GET', `/finance/202309/statements/${s.id}/statement_transactions`, { page_size: 100, sort_field: 'order_create_time' });
+      for (const x of tr.statement_transactions || []) {
+        const o = byOrder.get(String(x.order_id));
+        if (o) { o.settled = Number(x.settlement_amount); o.settled_day = sday; o.status = 'selesai'; }
+      }
+      await sleep(150);
+    }
+  } catch (e) { out.warning = 'Data pencairan TikTok belum bisa dibaca: ' + e.message; }
+
+  // 3) Produk & stok
+  try {
+    let tok = '';
+    do {
+      const d = await call(t, ctx, 'POST', '/product/202309/products/search', { page_size: 100, ...(tok ? { page_token: tok } : {}) }, { status: 'ACTIVATE' });
+      for (const p of d.products || []) for (const s of p.skus || []) {
+        out.products.push({ sku: s.seller_sku || s.id, name: p.title, stock: (s.inventory || []).reduce((a, i) => a + Number(i.quantity || 0), 0) });
+      }
+      tok = d.next_page_token || '';
+    } while (tok);
+  } catch (e) { out.warning = (out.warning ? out.warning + ' | ' : '') + 'Produk/stok: ' + e.message; }
+
+  // 4) Iklan TikTok memakai API terpisah (GMV Max / Marketing API) dengan izin sendiri -> isi lewat menu Iklan.
+  return out;
+}

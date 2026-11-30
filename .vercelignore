@@ -1,0 +1,3 @@
+# Toko Hub adalah aplikasi terpisah (proyek Vercel sendiri dengan Root Directory "toko-hub").
+# Jangan ikut dipublikasikan oleh proyek dasbor HTML di akar repositori ini.
+toko-hub/

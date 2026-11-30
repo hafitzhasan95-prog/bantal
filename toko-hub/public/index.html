@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="id" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0c0c0e">
+<title>Toko Hub</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2338d9b0'/%3E%3Cpath d='M7 21l6-7 4 3 8-9' stroke='%230c0c0e' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="simple">
+<div id="login" class="login hidden"></div>
+<div id="app" class="hidden">
+  <aside class="side">
+    <div class="brand"><span class="logo" id="brandLogo"></span><span>Toko Hub</span></div>
+    <nav id="nav" aria-label="Menu utama"></nav>
+    <div class="sidefoot">
+      <div class="segrow"><span>Tampilan</span><div class="seg" id="modeSeg"><button data-mode="simple">Mudah</button><button data-mode="full">Lengkap</button></div></div>
+      <div class="segrow"><span>Warna</span><div class="seg" id="themeSeg"><button data-theme-set="light">Terang</button><button data-theme-set="dark">Gelap</button><button data-theme-set="auto">Auto</button></div></div>
+      <button class="acct" id="acctBtn" title="Akun saya"><span class="avatar" id="acctAv"></span><span class="who"><b id="acctName"></b><small id="acctRole"></small></span></button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="mbar"><span class="brand"><span class="logo" id="brandLogoM"></span>Toko Hub</span><span class="mright"><button class="icon-btn" id="themeM" aria-label="Ganti warna"></button><button class="icon-btn" id="modeM" aria-label="Ganti tampilan"></button><button class="icon-btn" id="acctM" aria-label="Akun saya"></button></span></div>
+    <div id="warn"></div>
+    <div id="view"></div>
+  </main>
+</div>
+<div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+<div id="toast" class="toast"></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

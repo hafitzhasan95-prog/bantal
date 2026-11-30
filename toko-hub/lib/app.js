@@ -1,0 +1,364 @@
+// Handler HTTP tunggal untuk seluruh aplikasi. Dipakai oleh fungsi Vercel (api/index.js) dan server lokal (server.js).
+// Tidak menyimpan keadaan apa pun di memori proses: semuanya di database, supaya aman dijalankan di banyak instance serverless.
+import crypto from 'node:crypto';
+import { cfg, ConfigError } from './env.js';
+import { db, tx, insertMany, chunks } from './db.js';
+import { seedDemo, deleteDemo } from './seed.js';
+import { parseFilter, summary, series, productReport, adsReport, creatorsReport } from './analytics.js';
+import { buildAlerts, buildAdvice } from './alerts.js';
+import { analyze } from './analysis.js';
+import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee } from './sync.js';
+import { parseCsv, num, dateStr } from './csv.js';
+import { today } from './dates.js';
+import { importShopeeFile } from './importer.js';
+import { logEvent, events } from './connlog.js';
+import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
+import { publicRoutes, privateRoutes } from './routes-akun.js';
+import { bg } from './bg.js';
+
+// Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
+// Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
+export const SETUP_CODE = cfg.password || (cfg.production ? '' : crypto.randomBytes(5).toString('hex'));
+const ALLOWED = cfg.allowedIps || [];
+const LOOP_IPS = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
+const MAX_DIRECT = 4.4e6;       // batas badan permintaan Vercel 4,5 MB
+const MAX_FILE = 40e6;          // batas file Excel (setelah potongan digabung)
+const MAX_CHUNKS = 40;
+
+export const clientIp = req => {
+  const ra = req.socket?.remoteAddress || '', xff = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (cfg.trustProxyHops > 0 && xff.length) return xff[Math.max(0, xff.length - cfg.trustProxyHops)];   // dihitung dari kanan: yang ditambahkan proxy tepercaya, bukan yang bisa dipalsukan klien
+  return (LOOP_IPS.includes(ra) && xff.length) ? xff[xff.length - 1] : ra;
+};
+
+// ---------- Util ----------
+const send = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }); res.end(JSON.stringify(body)); };
+const redirect = (res, url) => { res.writeHead(302, { location: url }); res.end(); };
+const nz = v => (v === '' || v === undefined ? null : v);
+const int = v => { const n = num(v); return n == null ? null : Math.round(n); };
+// Galat database/jaringan (bukan salah pengguna) tidak boleh dibocorkan ke browser: pg memberi `severity`, sistem memberi kode seperti ECONNREFUSED
+const isInternal = e => !!e && (!!e.severity || /^E[A-Z]+$/.test(String(e.code || '')));
+const userMsg = e => (e instanceof ConfigError ? 'Konfigurasi server belum lengkap: ' + e.message : isInternal(e) ? 'Terjadi kesalahan di server. Coba lagi sebentar lagi.' : e.message);
+const STAT_KREATOR = ['prospek', 'dihubungi', 'sampel_dikirim', 'sudah_posting', 'aktif', 'berhenti'];
+const STAT_SAMPEL = ['dikirim', 'diterima', 'sudah_posting', 'tidak_posting'];
+
+// Membaca badan permintaan mentah. Di Vercel badan bisa sudah dibaca oleh runtime (req.body); tangani keduanya.
+// Jika melebihi batas: sisa data dibuang (tidak disimpan) dan permintaan dijawab 413, bukan memutus sambungan.
+const httpErr = (status, msg) => Object.assign(new Error(msg), { status });
+function readRaw(req, max, tooBig) {
+  if (req.readableEnded) {
+    const b = req.body;
+    const buf = Buffer.isBuffer(b) ? b : typeof b === 'string' ? Buffer.from(b) : b ? Buffer.from(JSON.stringify(b)) : Buffer.alloc(0);
+    return buf.length > max ? Promise.reject(httpErr(413, tooBig)) : Promise.resolve(buf);
+  }
+  return new Promise((ok, no) => {
+    const c = []; let n = 0, over = false;
+    req.on('data', d => { if (over) return; n += d.length; if (n > max) { over = true; c.length = 0; req.resume(); no(httpErr(413, tooBig)); } else c.push(d); });
+    req.on('end', () => ok(Buffer.concat(c)));
+    req.on('error', no);
+  });
+}
+const readBody = async req => { const b = await readRaw(req, 5e6, 'Data terlalu besar'); try { return b.length ? JSON.parse(b.toString('utf8')) : {}; } catch { throw httpErr(400, 'Format data salah'); } };
+
+// State login toko (OAuth), sekali pakai dan berlaku 15 menit; di database karena callback bisa mendarat di instance lain
+async function newState() { const st = crypto.randomBytes(12).toString('hex'); await db.run('INSERT INTO oauth_states(state, created) VALUES(?,?)', [st, Date.now()]); return st; }
+async function takeState(st) {
+  await db.run('DELETE FROM oauth_states WHERE created < ?', [Date.now() - 15 * 60e3]);
+  if (st) return (await db.run('DELETE FROM oauth_states WHERE state=? RETURNING state', [st])).rows.length ? 'ok' : 'salah';
+  return (await db.get('SELECT COUNT(*) AS c FROM oauth_states')).c ? 'tanpa-state' : 'salah';
+}
+
+async function avgHpp(sku, shopId) {
+  const r = shopId ? await db.get('SELECT hpp FROM products WHERE sku=? AND shop_id=? AND hpp IS NOT NULL', [sku, shopId]) : await db.get('SELECT AVG(hpp) AS hpp FROM products WHERE sku=? AND hpp IS NOT NULL', [sku]);
+  return r?.hpp ?? 0;
+}
+
+// Unggahan Excel besar: browser memecah file (batas badan permintaan Vercel 4,5 MB), server menggabungkan saat selesai
+async function takeUpload(id, n, user) {
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id) || !Number.isInteger(n) || n < 1 || n > MAX_CHUNKS) throw new Error('Unggahan tidak valid.');
+  const rows = await db.all('SELECT idx, data FROM upload_chunks WHERE upload_id=? AND user_id=? ORDER BY idx', [id, user.id]);
+  await db.run('DELETE FROM upload_chunks WHERE upload_id=? AND user_id=?', [id, user.id]);
+  if (rows.length !== n || rows.some((r, k) => r.idx !== k)) throw new Error('Unggahan belum lengkap. Coba unggah ulang file ini.');
+  const buf = Buffer.concat(rows.map(r => r.data));
+  if (buf.length > MAX_FILE) throw new Error('File terlalu besar (maks. 40 MB).');
+  return buf;
+}
+
+// ---------- API ----------
+// Izin yang dibutuhkan tiap rute (salah satu cukup). null = cukup sudah masuk.
+const ANY_VIEW = ['keuangan:lihat', 'kreator:lihat'];
+function routePerm(m, p) {
+  const w = m !== 'GET';
+  if (/^\/api\/(me|logout|setup-status)$/.test(p) || p.startsWith('/api/account/')) return null;
+  if (/^\/api\/(users|audit)/.test(p)) return ['tim:kelola'];
+  if (p === '/api/connlog') return ['toko:kelola'];
+  if (/^\/api\/(sync|demo)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
+  if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
+  if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
+  if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa)$/.test(p)) return ['keuangan:lihat'];
+  return ['tim:kelola'];   // rute tidak dikenal: paling ketat
+}
+
+async function api(req, res, url) {
+  const p = url.pathname, m = req.method, q = Object.fromEntries(url.searchParams), ip = clientIp(req);
+  if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
+    let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}
+    if (!ok) return send(res, 403, { error: 'Asal permintaan tidak dikenali.' });
+  }
+  const user = await userFromRequest(req);
+  const isRaw = (p === '/api/import/shopee' || p === '/api/import/chunk') && m === 'POST';
+  const body = (!isRaw && (m === 'POST' || m === 'PUT')) ? await readBody(req) : {};
+  const ctx = { req, res, p, m, q, body, ip, user, send, cfg, setupCode: SETUP_CODE };
+  if (await publicRoutes(ctx)) return;
+  if (!user) return send(res, 401, { error: 'login' });
+  if (user.must_change && !/^\/api\/(account\/password|logout|me)$/.test(p)) return send(res, 403, { error: 'ganti-sandi' });
+  const need = routePerm(m, p);
+  if (need && !need.some(x => can(user, x))) { await audit(user, ip, 'ditolak', `${m} ${p}`); return send(res, 403, { error: 'Anda tidak punya izin untuk tindakan ini.' }); }
+  if (await privateRoutes(ctx)) return;
+
+  if (p === '/api/import/chunk' && m === 'POST') {
+    const id = String(q.id || ''), i = Number(q.i), n = Number(q.n);
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(id) || !Number.isInteger(i) || !Number.isInteger(n) || i < 0 || i >= n || n > MAX_CHUNKS) return send(res, 400, { error: 'Potongan file tidak valid.' });
+    const buf = await readRaw(req, MAX_DIRECT, 'Potongan file terlalu besar.');
+    if (!buf.length) return send(res, 400, { error: 'Potongan file kosong.' });
+    await db.run('INSERT INTO upload_chunks(upload_id, idx, user_id, data, created) VALUES(?,?,?,?,?) ON CONFLICT(upload_id, idx) DO UPDATE SET data=excluded.data, created=excluded.created WHERE upload_chunks.user_id=excluded.user_id', [id, i, user.id, buf, Date.now()]);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/import/shopee' && m === 'POST') {
+    try {
+      const buf = q.upload ? await takeUpload(String(q.upload), Number(q.n), user) : await readRaw(req, MAX_DIRECT, 'File terlalu besar untuk dikirim sekaligus; aplikasi memecahnya otomatis. Muat ulang halaman lalu coba lagi.');
+      const r = await importShopeeFile(buf, { shopId: q.shop, shopName: q.name });
+      await audit(user, ip, 'impor', `${r.jenis}: ${r.pesanan ?? r.pesananCair} pesanan`); return send(res, 200, { ok: true, ...r });
+    } catch (e) { if (isInternal(e) || e instanceof ConfigError) throw e; return send(res, e.status || 400, { error: e.message }); }   // galat database bukan salah file: biarkan jadi 500
+  }
+
+  if (p === '/api/me') return send(res, 200, { ok: true, user: publicUser(user), roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, { label: v.label, desc: v.desc }])), httpWarn: !/^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(cfg.baseUrl), today: today(), configured: { tiktok: isConfigured.tiktok(), shopee: isConfigured.shopee() }, missing: { tiktok: [['TIKTOK_APP_KEY', cfg.tiktok.appKey], ['TIKTOK_APP_SECRET', cfg.tiktok.appSecret], ['TIKTOK_SERVICE_ID', cfg.tiktok.serviceId]].filter(x => !x[1]).map(x => x[0]), shopee: [['SHOPEE_PARTNER_ID', cfg.shopee.partnerId], ['SHOPEE_PARTNER_KEY', cfg.shopee.partnerKey]].filter(x => !x[1]).map(x => x[0]) }, baseUrl: cfg.baseUrl, syncMinutes: cfg.syncMinutes });
+
+  if (p === '/api/connlog') return send(res, 200, await events());
+
+  // --- Ringkasan & laporan
+  const f = parseFilter(q);
+  if (p === '/api/home') { const s = await summary(f); const [advice, top] = await Promise.all([buildAdvice(f, s), productReport(f)]); return send(res, 200, { ...s, advice, topProducts: top.rows.slice(0, 5) }); }
+  if (p === '/api/summary') return send(res, 200, await summary(f));
+  if (p === '/api/daily') return send(res, 200, { series: await series(f) });
+  if (p === '/api/products') return send(res, 200, await productReport(f, { includeAds: q.ads !== '0', includeSamples: q.samples !== '0' }));
+  if (p === '/api/ads' && m === 'GET') return send(res, 200, await adsReport(f));
+  if (p === '/api/alerts') return send(res, 200, await buildAlerts());
+  if (p === '/api/analisa') return send(res, 200, await analyze(f));
+  if (p === '/api/creators' && m === 'GET') {
+    const rep = await creatorsReport(f);
+    if (!can(user, 'keuangan:lihat')) rep.tanpaNama = { pesanan: 0, omzet: 0, komisi: 0 };   // angka toko secara keseluruhan bukan untuk peran kreator
+    return send(res, 200, rep);
+  }
+
+  // --- Toko
+  if (p === '/api/shops' && m === 'GET') return send(res, 200, await db.all('SELECT id,platform,name,demo,last_sync,last_error,token_expires FROM shops ORDER BY id'));
+  let mm;
+  if ((mm = p.match(/^\/api\/shops\/(\d+)$/)) && m === 'DELETE') { const sh = await db.get('SELECT name FROM shops WHERE id=?', [mm[1]]); await db.run('DELETE FROM shops WHERE id=?', [mm[1]]); await audit(user, ip, 'toko-hapus', sh?.name || mm[1]); return send(res, 200, { ok: true }); }
+  if ((mm = p.match(/^\/api\/shops\/(\d+)\/sync$/)) && m === 'POST') {
+    const s = await db.get('SELECT * FROM shops WHERE id=?', [mm[1]]); if (!s) return send(res, 404, { error: 'Toko tidak ditemukan.' });
+    await audit(user, ip, 'sinkron-manual', s.name); return send(res, 200, await syncShop(s));
+  }
+  if (p === '/api/sync' && m === 'POST') { await audit(user, ip, 'sinkron-semua', ''); return send(res, 200, { results: await syncAll() }); }
+  if (p === '/api/demo' && m === 'DELETE') { await deleteDemo(); await audit(user, ip, 'demo-hapus', ''); return send(res, 200, { ok: true }); }
+  if (p === '/api/demo' && m === 'POST') { return send(res, 200, { ok: await seedDemo() }); }
+
+  // --- Produk (modal/HPP & stok)
+  if (p === '/api/products-list') {
+    let rows = await db.all(`SELECT sku, MAX(name) AS name, AVG(hpp) AS hpp, SUM(stock) AS stock, MIN(min_stock) AS min_stock, COUNT(*) AS shops, SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) AS kosong FROM products GROUP BY sku ORDER BY (SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) > 0) DESC, MAX(name)`);
+    if (!can(user, 'keuangan:lihat')) rows = rows.map(({ hpp, kosong, ...r }) => r);   // modal adalah data keuangan
+    return send(res, 200, rows);
+  }
+  if ((mm = p.match(/^\/api\/products\/(.+)$/)) && m === 'PUT') {
+    const sku = decodeURIComponent(mm[1]);
+    const hpp = body.hpp === undefined ? undefined : (body.hpp === '' || body.hpp === null ? null : Number(body.hpp));
+    if (hpp != null && !Number.isFinite(hpp)) return send(res, 400, { error: 'Modal harus berupa angka.' });
+    if (body.hpp !== undefined) await audit(user, ip, 'modal-ubah', `${sku} = ${hpp == null ? '(kosong)' : hpp}`);
+    if (hpp !== undefined) await db.run('UPDATE products SET hpp=? WHERE sku=?', [hpp, sku]);
+    if (hpp != null) await db.run('UPDATE samples SET cost=qty*?::float8 WHERE sku=? AND COALESCE(cost,0)=0', [hpp, sku]);
+    if (body.min_stock !== undefined) await db.run('UPDATE products SET min_stock=? WHERE sku=?', [Math.round(Number(body.min_stock)) || 0, sku]);
+    return send(res, 200, { ok: true });
+  }
+
+  // --- Iklan manual
+  if (p === '/api/ads' && m === 'POST') {
+    const shop = Number(body.shop_id), day = dateStr(body.day), spend = num(body.spend);
+    if (!shop || !day || spend == null) return send(res, 400, { error: 'Pilih toko, tanggal, dan isi biaya iklan.' });
+    await audit(user, ip, 'iklan-manual', `${day} ${spend}`);
+    await db.run(`INSERT INTO ad_spend(shop_id,day,sku,spend,ad_revenue,source) VALUES(?,?,?,?,?,'manual') ON CONFLICT(shop_id,day,sku) DO UPDATE SET spend=excluded.spend, ad_revenue=excluded.ad_revenue`, [shop, day, body.sku || '', spend, num(body.ad_revenue) || 0]);
+    return send(res, 200, { ok: true });
+  }
+
+  // --- Impor CSV
+  if (p === '/api/import/hpp' && m === 'POST') {
+    await audit(user, ip, 'impor-modal', '');
+    const rows = parseCsv(body.text); let n = 0;
+    const valid = rows.map(r => ({ sku: r.sku || r.kode || r.kode_sku, h: num(r.hpp ?? r.modal ?? r.harga_modal) })).filter(x => x.sku && x.h != null);
+    const last = [...new Map(valid.map(x => [x.sku, x])).values()], hit = new Set();
+    await tx(async t => { for (const part of chunks(last, 5000)) for (const r of (await t.run('UPDATE products pr SET hpp=v.h FROM unnest(?::text[], ?::float8[]) AS v(sku, h) WHERE pr.sku=v.sku RETURNING pr.sku', [part.map(x => x.sku), part.map(x => x.h)])).rows) hit.add(r.sku); });
+    for (const x of valid) if (hit.has(x.sku)) n++;
+    return send(res, 200, { ok: true, diperbarui: n, dilewati: rows.length - n });
+  }
+  if (p === '/api/import/ads' && m === 'POST') {
+    await audit(user, ip, 'impor-iklan', '');
+    const shop = Number(body.shop_id); if (!shop) return send(res, 400, { error: 'Pilih toko dulu.' });
+    const rows = parseCsv(body.text); let skip = 0; const ok = [];
+    for (const r of rows) { const d = dateStr(r.tanggal || r.day || r.date), s = num(r.biaya ?? r.spend ?? r.biaya_iklan ?? r.expense); if (!d || s == null) { skip++; continue; } ok.push({ shop_id: shop, day: d, sku: r.sku || '', spend: s, ad_revenue: num(r.omzet_iklan ?? r.ad_revenue ?? r.gmv) || 0, source: 'csv' }); }
+    await insertMany(db, 'ad_spend', ['shop_id', 'day', 'sku', 'spend', 'ad_revenue', 'source'], [...new Map(ok.map(x => [x.day + '|' + x.sku, x])).values()], { conflict: 'ON CONFLICT(shop_id,day,sku) DO UPDATE SET spend=excluded.spend, ad_revenue=excluded.ad_revenue' });
+    return send(res, 200, { ok: true, masuk: ok.length, dilewati: skip });
+  }
+  if (p === '/api/import/affiliate' && m === 'POST') {
+    await audit(user, ip, 'impor-afiliasi', '');
+    const rows = parseCsv(body.text); let n = 0, skip = 0, baru = 0;
+    await tx(async t => {
+      const byKey = new Map();   // handle/nama (huruf kecil) -> id kreator
+      for (const c of await t.all('SELECT id, handle, name FROM creators')) { if (c.handle) byKey.set(c.handle.toLowerCase(), c.id); byKey.set(c.name.toLowerCase(), c.id); }
+      const upd = [];
+      for (const r of rows) {
+        const no = r.order_no || r.no_pesanan || r.order_id || r.id_pesanan, h = (r.kreator || r.creator || r.handle || r.username || '').trim();
+        if (!no || !h) { skip++; continue; }
+        let id = byKey.get(h.toLowerCase());
+        if (!id) { const handle = h.startsWith('@') ? h : '@' + h; id = (await t.run(`INSERT INTO creators(name,handle,status) VALUES(?,?, 'aktif') RETURNING id`, [h.replace(/^@/, ''), handle])).rows[0].id; byKey.set(h.toLowerCase(), id); byKey.set(handle.toLowerCase(), id); baru++; }
+        upd.push({ no: String(no), cid: id, com: num(r.komisi ?? r.commission) || 0 });
+      }
+      const hit = new Set();
+      for (const part of chunks([...new Map(upd.map(x => [x.no, x])).values()], 5000)) {
+        for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com FROM unnest(?::text[], ?::int[], ?::float8[]) AS v(ono, cid, com) WHERE o.order_no=v.ono RETURNING o.order_no', [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com)])).rows) hit.add(r.order_no);
+      }
+      for (const x of upd) if (hit.has(x.no)) n++; else skip++;
+    });
+    return send(res, 200, { ok: true, terhubung: n, kreatorBaru: baru, dilewati: skip });
+  }
+
+  // --- Kreator
+  if (p === '/api/creators' && m === 'POST') {
+    if (!String(body.name || '').trim()) return send(res, 400, { error: 'Nama kreator wajib diisi.' });
+    const st = STAT_KREATOR.includes(body.status) ? body.status : 'prospek';
+    const r = await db.run('INSERT INTO creators(name,handle,platform,followers,niche,contact,status,commission_pct,notes) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id', [body.name.trim(), nz(body.handle), body.platform || 'tiktok', int(body.followers), nz(body.niche), nz(body.contact), st, num(body.commission_pct), nz(body.notes)]);
+    return send(res, 200, { ok: true, id: r.rows[0].id });
+  }
+  if ((mm = p.match(/^\/api\/creators\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    if (m === 'GET') {
+      const c = (await creatorsReport(f)).rows.find(r => r.id === id); if (!c) return send(res, 404, { error: 'Tidak ditemukan' });
+      const [samples, orders] = await Promise.all([
+        db.all('SELECT * FROM samples WHERE creator_id=? ORDER BY sent_day DESC', [id]),
+        db.all(`SELECT o.order_no, o.day, o.gross, o.commission, s.name AS shop FROM orders o JOIN shops s ON s.id=o.shop_id WHERE o.creator_id=? AND o.status!='batal' ORDER BY o.day DESC LIMIT 50`, [id]),
+      ]);
+      return send(res, 200, { creator: c, samples, orders });
+    }
+    if (m === 'PUT') {
+      const cur = await db.get('SELECT * FROM creators WHERE id=?', [id]); if (!cur) return send(res, 404, { error: 'Tidak ditemukan' });
+      const v = { ...cur, ...body };
+      if (!STAT_KREATOR.includes(v.status)) v.status = cur.status;
+      await db.run('UPDATE creators SET name=?,handle=?,platform=?,followers=?,niche=?,contact=?,status=?,commission_pct=?,notes=? WHERE id=?', [v.name, nz(v.handle), v.platform, int(v.followers), nz(v.niche), nz(v.contact), v.status, num(v.commission_pct), nz(v.notes), id]);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') { const cr = await db.get('SELECT name FROM creators WHERE id=?', [id]); await db.run('DELETE FROM creators WHERE id=?', [id]); await audit(user, ip, 'kreator-hapus', cr?.name || id); return send(res, 200, { ok: true }); }
+  }
+  if (p === '/api/samples' && m === 'GET') {
+    return send(res, 200, await db.all(`SELECT s.*, c.name AS creator_name, c.handle FROM samples s JOIN creators c ON c.id=s.creator_id ORDER BY (s.status IN ('dikirim','diterima')) DESC, s.sent_day DESC LIMIT 300`));
+  }
+  if (p === '/api/samples' && m === 'POST') {
+    const cid = Number(body.creator_id); if (!Number.isInteger(cid) || !(await db.get('SELECT 1 AS x FROM creators WHERE id=?', [cid]))) return send(res, 400, { error: 'Pilih kreator.' });
+    const qty = Math.max(1, Math.round(Number(body.qty)) || 1), shop = Number(body.shop_id) || null;
+    const name = body.product_name || (await db.get('SELECT MAX(name) AS n FROM products WHERE sku=?', [body.sku || '']))?.n || body.sku || 'Produk';
+    const cost = body.cost != null && body.cost !== '' ? num(body.cost) : qty * await avgHpp(body.sku, shop);
+    await db.run('INSERT INTO samples(creator_id,shop_id,sku,product_name,qty,cost,sent_day,status) VALUES(?,?,?,?,?,?,?,?)', [cid, shop, nz(body.sku), name, qty, cost, dateStr(body.sent_day) || today(), 'dikirim']);
+    await db.run(`UPDATE creators SET status='sampel_dikirim' WHERE id=? AND status IN ('prospek','dihubungi')`, [cid]);
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/samples\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    if (m === 'PUT') {
+      const cur = await db.get('SELECT * FROM samples WHERE id=?', [id]); if (!cur) return send(res, 404, { error: 'Tidak ditemukan' });
+      const status = STAT_SAMPEL.includes(body.status) ? body.status : cur.status;
+      const posted = status === 'sudah_posting' ? (cur.posted_day || today()) : null;
+      await db.run('UPDATE samples SET status=?, post_url=?, posted_day=? WHERE id=?', [status, body.post_url !== undefined ? nz(body.post_url) : cur.post_url, posted, id]);
+      if (status === 'sudah_posting') await db.run(`UPDATE creators SET status='sudah_posting' WHERE id=? AND status IN ('prospek','dihubungi','sampel_dikirim')`, [cur.creator_id]);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'DELETE') { await db.run('DELETE FROM samples WHERE id=?', [id]); return send(res, 200, { ok: true }); }
+  }
+  return send(res, 404, { error: 'Tidak ditemukan' });
+}
+
+// ---------- Login toko (OAuth) ----------
+async function auth(req, res, url) {
+  const p = url.pathname;
+  const back = (msg, ok) => redirect(res, `/#/toko?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}`);
+  // Callback TikTok dipercaya lewat "state" sekali pakai yang dibuat saat Anda menekan tombol Hubungkan (sudah login saat itu).
+  // Jadi tetap jalan walau browser membuka alamat berbeda sehingga cookie login tidak ikut.
+  const user = await userFromRequest(req);
+  if (p !== '/auth/tiktok/callback' && !(user && can(user, 'toko:kelola'))) return redirect(res, '/');
+  const envHint = 'Isi di Vercel: Settings → Environment Variables, lalu deploy ulang.';
+  try {
+    if (p === '/auth/tiktok/start') {
+      const miss = [['TIKTOK_APP_KEY', cfg.tiktok.appKey], ['TIKTOK_APP_SECRET', cfg.tiktok.appSecret], ['TIKTOK_SERVICE_ID', cfg.tiktok.serviceId]].filter(x => !x[1]).map(x => x[0]);
+      if (miss.length) { await logEvent('tiktok', 'mulai', false, 'belum terisi di Environment Variables: ' + miss.join(', ')); return back('Belum terisi di Environment Variables: ' + miss.join(', ') + '. ' + envHint, false); }
+      const st = await newState();
+      await logEvent('tiktok', 'mulai', true, 'membuka halaman izin TikTok');
+      return redirect(res, tiktok.authUrl(st));
+    }
+    if (p === '/auth/tiktok/callback') {
+      const q = url.searchParams, names = [...q.keys()].join(', ') || '(tidak ada)';
+      await logEvent('tiktok', 'kembali dari TikTok', true, 'parameter diterima: ' + names);
+      if (q.get('error') || q.get('error_description')) { await logEvent('tiktok', 'izin ditolak', false, q.get('error_description') || q.get('error')); return back('TikTok menolak: ' + (q.get('error_description') || q.get('error')), false); }
+      const code = q.get('code') || q.get('auth_code');
+      if (!code) return back(`TikTok tidak mengirim kode otorisasi. Parameter yang diterima: ${names}. Kirim pesan ini ke Claude.`, false);
+      const sv = await takeState(q.get('state'));
+      if (sv === 'salah') { await logEvent('tiktok', 'cek state', false, 'tidak cocok atau kedaluwarsa'); return back('Sesi login toko kedaluwarsa atau tidak dikenali. Tekan Hubungkan toko lagi dari awal (jangan membuka tautan lama).', false); }
+      if (sv === 'tanpa-state') await logEvent('tiktok', 'cek state', true, 'TikTok tidak mengembalikan state; diterima karena baru saja memulai dari aplikasi');
+      const t = await tiktok.exchangeCode(code); await logEvent('tiktok', 'tukar kode jadi akses', true, 'berhasil');
+      const shops = await tiktok.listShops(t); await logEvent('tiktok', 'ambil daftar toko', true, `${shops.length} toko`);
+      if (!shops.length) return back('Tidak ada toko yang diizinkan pada aplikasi ini. Pastikan toko dipilih saat memberi izin.', false);
+      await audit(user, clientIp(req), 'toko-hubung', 'TikTok: ' + shops.map(x => x.name).join(', '));
+      for (const s of shops) await saveShop({ platform: 'tiktok', externalId: s.externalId, name: s.name, tokensObj: t, extra: { cipher: s.cipher, region: s.region } });
+      bg(syncAll().then(async r => { for (const x of r) await logEvent('tiktok', 'sinkron ' + x.shop, x.ok, x.ok ? `${x.orders ?? 0} pesanan` + (x.warning ? ' | ' + x.warning : '') : x.error); }));
+      return back(`${shops.length} toko TikTok terhubung. Data sedang diambil, tunggu beberapa menit lalu muat ulang halaman ini.`, true);
+    }
+    if (p === '/auth/shopee/start') {
+      if (!shopee.configured()) { const miss = [['SHOPEE_PARTNER_ID', cfg.shopee.partnerId], ['SHOPEE_PARTNER_KEY', cfg.shopee.partnerKey]].filter(x => !x[1]).map(x => x[0]); await logEvent('shopee', 'mulai', false, 'belum terisi di Environment Variables: ' + miss.join(', ')); return back('Belum terisi di Environment Variables: ' + miss.join(', ') + '. ' + envHint, false); }
+      await logEvent('shopee', 'mulai', true, 'membuka halaman izin Shopee'); return redirect(res, shopee.authUrl());
+    }
+    if (p === '/auth/shopee/callback') {
+      const code = url.searchParams.get('code'), sid = url.searchParams.get('shop_id');
+      await logEvent('shopee', 'kembali dari Shopee', true, 'parameter diterima: ' + ([...url.searchParams.keys()].join(', ') || '(tidak ada)'));
+      if (!code || !sid) return back('Shopee tidak mengirim kode toko (pilih toko, bukan akun utama). Parameter yang diterima: ' + ([...url.searchParams.keys()].join(', ') || '(tidak ada)'), false);
+      const t = await shopee.exchangeCode(code, sid);
+      await audit(user, clientIp(req), 'toko-hubung', 'Shopee: ' + sid);
+      await saveShop({ platform: 'shopee', externalId: String(sid), name: await shopee.shopName(t).catch(() => 'Toko Shopee'), tokensObj: t, extra: {} });
+      bg(syncAll());
+      return back('Toko Shopee terhubung. Data sedang diambil...', true);
+    }
+  } catch (e) { await logEvent(p.includes('tiktok') ? 'tiktok' : 'shopee', 'kesalahan', false, e.message); return back(userMsg(e), false); }
+  res.writeHead(404); res.end('Tidak ditemukan');
+}
+
+// ---------- Pintu masuk ----------
+// Mengembalikan false bila alamat bukan milik aplikasi ini (server lokal lalu menyajikan file statis).
+export async function handle(req, res) {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end('ok'); return true; }   // pemeriksaan kesehatan; tidak menyentuh database dan tidak memuat data
+  const mine = url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/');
+  if (!mine && cfg.onVercel) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('Tidak ditemukan'); return true; }
+  if (ALLOWED.length && !ipAllowed(clientIp(req), ALLOWED)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); res.end('Akses ditolak.'); return true; }
+  { const h = String(req.headers.host || ''), LOOP = /^(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?$/; let bh = ''; try { bh = new URL(cfg.baseUrl).host; } catch {}
+    if (bh && h !== bh && LOOP.test(h) && LOOP.test(bh)) { redirect(res, cfg.baseUrl + req.url); return true; } }   // satu alamat saja, agar cookie login tidak terpisah
+  if (!cfg.onVercel) {   // di Vercel, header keamanan dipasang oleh vercel.json untuk semua respons
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('referrer-policy', 'same-origin');
+    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
+  }
+  if (!mine) return false;
+  try {
+    if (url.pathname.startsWith('/api/')) await api(req, res, url); else await auth(req, res, url);
+  } catch (e) {
+    console.error(e);
+    // Pesan konfigurasi aman ditampilkan (hanya menyebut nama variabel). Galat database/sistem tidak dibocorkan ke browser.
+    if (!res.headersSent) send(res, e.status || 500, { error: e instanceof ConfigError || isInternal(e) ? userMsg(e) : e.status ? e.message : 'Terjadi kesalahan: ' + e.message });
+  }
+  return true;
+}
