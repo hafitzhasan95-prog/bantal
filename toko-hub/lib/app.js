@@ -7,7 +7,7 @@ import { seedDemo, deleteDemo } from './seed.js';
 import { parseFilter, summary, series, productReport, adsReport, creatorsReport, liveReport } from './analytics.js';
 import { buildAlerts, buildAdvice } from './alerts.js';
 import { analyze } from './analysis.js';
-import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee, refreshRecent } from './sync.js';
+import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee, refreshRecent, probeAffiliateAll } from './sync.js';
 import { parseCsv, num, dateStr } from './csv.js';
 import { today } from './dates.js';
 import { importShopeeFile } from './importer.js';
@@ -93,7 +93,7 @@ function routePerm(m, p) {
   if (/^\/api\/(me|logout|setup-status)$/.test(p) || p.startsWith('/api/account/')) return null;
   if (/^\/api\/(users|audit)/.test(p)) return ['tim:kelola'];
   if (p === '/api/connlog') return ['toko:kelola'];
-  if (/^\/api\/(sync|demo)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
+  if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
@@ -193,6 +193,7 @@ async function api(req, res, url) {
     const s = await db.get('SELECT * FROM shops WHERE id=?', [mm[1]]); if (!s) return send(res, 404, { error: 'Toko tidak ditemukan.' });
     await audit(user, ip, 'sinkron-manual', s.name); return send(res, 200, await syncShop(s));
   }
+  if (p === '/api/uji-kreator' && m === 'POST') { await audit(user, ip, 'uji-kreator', ''); return send(res, 200, { hasil: await probeAffiliateAll() }); }
   if (p === '/api/sync' && m === 'POST') { await audit(user, ip, 'sinkron-semua', ''); return send(res, 200, { results: await syncAll() }); }
   if (p === '/api/demo' && m === 'DELETE') { await deleteDemo(); await audit(user, ip, 'demo-hapus', ''); return send(res, 200, { ok: true }); }
   if (p === '/api/demo' && m === 'POST') { return send(res, 200, { ok: await seedDemo() }); }

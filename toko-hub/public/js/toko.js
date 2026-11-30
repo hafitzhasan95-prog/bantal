@@ -32,6 +32,7 @@ export async function pageToko() {
   ${kelola ? `<div class="actions" style="justify-content:flex-start;margin-top:12px">${hasDemo ? `<button class="btn danger sm" id="delDemo">${ic('trash', 14)} Hapus data contoh</button>` : '<button class="btn sm" id="loadDemo">Muat data contoh</button>'}</div>` : ''}</div>
   ${kelola ? `<div class="card"><details ${clog.some(e => !e.ok) ? 'open' : ''}><summary>Catatan koneksi (untuk diagnosa)</summary><p class="mut small" style="margin:8px 0">Jika koneksi TikTok/Shopee bermasalah, foto bagian ini dan kirim ke Claude. Tidak berisi kunci atau token.</p>
     <div class="tw"><table style="min-width:0"><thead><tr><th>Waktu</th><th>Dari</th><th>Langkah</th><th>Hasil</th></tr></thead><tbody>${clog.map(e => `<tr><td class="nowrap">${esc(new Date(e.t).toLocaleTimeString('id-ID'))}</td><td>${esc(e.src)}</td><td>${esc(e.step)}</td><td>${badge(e.ok ? 'OK' : 'GAGAL', e.ok ? 'ok' : 'bad')} <span class="small">${esc(e.msg)}</span></td></tr>`).join('') || `<tr><td colspan="4">${empty('Belum ada kejadian.')}</td></tr>`}</tbody></table></div></details></div>` : ''}
+  ${kelola ? `<div class="card"><details><summary>Uji koneksi kreator &amp; afiliasi TikTok (diagnostik)</summary><p class="mut small" style="margin:8px 0">Setelah menambah izin Affiliate di Partner Center, tekan <b>Hubungkan toko TikTok</b> lagi (otorisasi ulang), lalu tekan tombol ini. Aplikasi mencoba beberapa endpoint (hanya baca) dan menampilkan izin yang benar-benar ada di token serta <b>bentuk</b> respons (nama bidang saja, tanpa nama kreator atau data pembeli). Salin hasilnya ke Claude.</p><button class="btn" id="ujiKreator">Jalankan uji</button><pre id="ujiOut" class="small" style="white-space:pre-wrap;word-break:break-word;margin:12px 0 0"></pre></details></div>` : ''}
   ${ubah ? `<div class="card" id="hppCard"><div class="ch"><h3>Modal produk (HPP) dan stok</h3></div><p class="mut small" style="margin:0 0 12px">Isi harga modal per produk supaya laba bersih akurat. Tersimpan otomatis. Berlaku untuk semua toko yang menjual SKU yang sama.</p>
   <div class="tw"><table><thead><tr><th>Produk</th><th class="n">Modal per pcs (Rp)</th><th class="n">Stok</th><th class="n adv">Ingatkan jika stok ≤</th></tr></thead><tbody>
   ${prods.map(p => `<tr><td>${esc(p.name)}<span class="sub">${p.sku !== p.name ? esc(p.sku) : ''}</span></td><td class="n"><input data-hpp="${esc(p.sku)}" inputmode="numeric" value="${p.hpp != null && !p.kosong ? Math.round(p.hpp) : ''}" placeholder="${p.hpp == null || p.kosong ? 'isi modal' : ''}" class="${p.hpp == null || p.kosong ? 'need' : ''}" style="width:150px;text-align:right"></td><td class="n">${p.stock ?? '-'}</td><td class="n adv"><input data-min="${esc(p.sku)}" inputmode="numeric" value="${p.min_stock ?? ''}" style="width:90px;text-align:right"></td></tr>`).join('') || `<tr><td colspan="4">${empty('Produk akan muncul setelah toko tersinkron.')}</td></tr>`}</tbody></table></div>
@@ -81,9 +82,17 @@ async function doImport(btn) {
     <div class="actions" style="margin-top:14px"><button class="btn" data-go="#/toko" data-scroll="#hppCard">Isi modal produk</button><button class="btn primary" data-go="#/dashboard">Lihat Ringkasan</button></div>`, true);
   S.refresh();
 }
+const fmtUji = r => (r.hasil || []).map(s => [`Toko: ${s.toko}`,
+  s.error ? `  GAGAL: ${s.error}` : `  Izin (scope) pada token: ${s.scopes ? (s.scopes.join(', ') || '(daftar kosong)') : '(TikTok tidak mengirim daftar izin)'}`,
+  ...(s.groups || []).flatMap(g => g.ok ? [`  [${g.name}] BERHASIL lewat ${g.path}`, `    bentuk: ${g.shape}`] : [`  [${g.name}] GAGAL di semua kandidat:`, ...g.tries.map(x => `    ${x.path} -> ${x.error}`)])].join('\n')).join('\n\n') || 'Belum ada toko TikTok yang terhubung.';
 document.addEventListener('click', async e => {
   const t = e.target.closest('button,[data-sync],[data-delshop]'); if (!t) return;
   try {
+    if (t.id === 'ujiKreator') {
+      const old = t.textContent; t.disabled = true; t.textContent = 'Menguji…';
+      try { $('#ujiOut').textContent = fmtUji(await api('/api/uji-kreator', { method: 'POST' })); } finally { t.disabled = false; t.textContent = old; }
+      return;
+    }
     if (t.id === 'impGo') return doImport(t);
     if (t.dataset.go) { closeModal(); location.hash = t.dataset.go; setTimeout(() => $(t.dataset.scroll || 'body')?.scrollIntoView({ behavior: 'smooth' }), 400); return; }
     if (t.id === 'syncAll') { t.disabled = true; t.textContent = 'Mengambil data...'; const r = await api('/api/sync', { method: 'POST' }); const bad = r.results.filter(x => !x.ok || x.warning); toast(bad.length ? 'Selesai, ada catatan: ' + (bad[0].error || bad[0].warning) : 'Data berhasil diperbarui', !!bad.length); return S.refresh(); }

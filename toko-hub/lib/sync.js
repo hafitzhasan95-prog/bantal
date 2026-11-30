@@ -125,5 +125,15 @@ async function refreshShopRecent(shop) {
   }
 }
 
+// Diagnostik kreator/afiliasi TikTok (dipicu tombol di menu Toko). Tidak menyimpan apa pun; hanya mengembalikan bentuk respons.
+export async function probeAffiliateAll() {
+  const out = [];
+  for (const s of await db.all("SELECT * FROM shops WHERE demo=0 AND platform='tiktok' ORDER BY id")) {
+    try { const t = await freshToken(s, tiktok); out.push({ toko: s.name, ...(await tiktok.probeAffiliate(t, { ...s, extra: JSON.parse(s.extra || '{}') })) }); }
+    catch (e) { out.push({ toko: s.name, error: e.message }); }
+  }
+  return out;
+}
+
 export const isConfigured = { tiktok: tiktok.configured, shopee: shopee.configured };
 export { tiktok, shopee };

@@ -36,7 +36,9 @@ export async function refresh(t) {
   const u = `${AUTH}/api/v2/token/refresh?app_key=${cfg.tiktok.appKey}&app_secret=${cfg.tiktok.appSecret}&refresh_token=${encodeURIComponent(t.refresh)}&grant_type=refresh_token`;
   return tokens(unwrap(await getJson(u), 'perpanjang akses'));
 }
-const tokens = d => ({ access: d.access_token, refresh: d.refresh_token, expires: d.access_token_expire_in, refreshExpires: d.refresh_token_expire_in, sellerName: d.seller_name });
+// scopes: daftar izin yang diberikan (nama izin, bukan rahasia). CEK: nama field granted_scopes dari dokumentasi publik; bila tak ada, diagnostik menyatakannya.
+const tokens = d => ({ access: d.access_token, refresh: d.refresh_token, expires: d.access_token_expire_in, refreshExpires: d.refresh_token_expire_in, sellerName: d.seller_name,
+  scopes: Array.isArray(d.granted_scopes) ? d.granted_scopes.map(x => String(x).slice(0, 80)).slice(0, 80) : undefined });
 
 async function call(t, ctx, method, path, query = {}, bodyObj) {
   const params = { app_key: cfg.tiktok.appKey, timestamp: Math.floor(Date.now() / 1000), ...query };
@@ -115,4 +117,42 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
 
   // 4) Iklan TikTok memakai API terpisah (GMV Max / Marketing API) dengan izin sendiri -> isi lewat menu Iklan.
   return out;
+}
+
+// ---------- Diagnostik kreator & afiliasi (hanya baca) ----------
+// Nama endpoint/versi API afiliasi belum terverifikasi (dokumentasi TikTok tidak bisa dibuka dari lingkungan pengembangan), jadi beberapa kandidat dicoba berurutan.
+// Yang dilaporkan hanya BENTUK respons (nama bidang + tipe + panjang daftar), tidak pernah isi teks (nama kreator, handle, dsb.). Dipicu manual oleh Pemilik/Admin toko.
+const AFF = [
+  { name: 'Cari kreator di marketplace', method: 'POST', query: { page_size: 10 }, body: {},
+    paths: ['/affiliate_seller/202406/marketplace_creators/search', '/affiliate_seller/202405/marketplace_creators/search', '/affiliate_seller/202409/marketplace_creators/search'] },
+  { name: 'Pesanan afiliasi penjual', method: 'POST', query: { page_size: 10 }, body: {},
+    paths: ['/affiliate_seller/202410/orders/search', '/affiliate_seller/202409/orders/search', '/affiliate_seller/202406/orders/search', '/affiliate_seller/202405/orders/search'] },
+];
+const KEEP_NUM = /^(total_count|count|total|page_size)$/;
+export function shape(v, depth = 0, key = '') {
+  if (v === null || v === undefined) return 'kosong';
+  if (Array.isArray(v)) return v.length ? `[${v.length}× ${shape(v[0], depth + 1)}]` : '[kosong]';
+  if (typeof v === 'object') {
+    if (depth >= 4) return '{…}';
+    const ks = Object.keys(v);
+    return '{' + ks.slice(0, 30).map(k => `${k}: ${shape(v[k], depth + 1, k)}`).join(', ') + (ks.length > 30 ? ', …' : '') + '}';
+  }
+  if (typeof v === 'number') return KEEP_NUM.test(key) ? `angka(${v})` : 'angka';
+  return typeof v === 'string' ? 'teks' : typeof v;
+}
+export async function probeAffiliate(t, shop) {
+  const ctx = { cipher: shop.extra.cipher }, groups = [];
+  for (const g of AFF) {
+    const r = { name: g.name, ok: false, tries: [] };
+    for (const path of g.paths) {
+      try {
+        const body = g.method === 'POST' ? g.body : undefined;
+        const d = await call(t, ctx, g.method, path, g.query, body);
+        r.ok = true; r.path = path; r.shape = shape(d); break;
+      } catch (e) { r.tries.push({ path, error: String(e.message).slice(0, 220) }); }
+      await sleep(150);
+    }
+    groups.push(r);
+  }
+  return { scopes: Array.isArray(t.scopes) ? t.scopes : null, groups };
 }
