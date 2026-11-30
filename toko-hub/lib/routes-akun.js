@@ -1,6 +1,6 @@
 // Rute akun: pengaturan awal, masuk/keluar, kata sandi, verifikasi 2 langkah, manajemen tim, audit, status pengaturan.
 import crypto from 'node:crypto';
-import { db, sessionSecret } from './db.js';
+import { db, tx, sessionSecret } from './db.js';
 import { cfg } from './env.js';
 import { ROLES, can, publicUser, hashPassword, verifyPassword, dummyVerify, passwordProblem, makeSession, sessionMaxAge,
   newTotpSecret, totpCheck, totpSecretOf, storeTotpSecret, rateLimit, audit } from './auth.js';
@@ -32,7 +32,13 @@ export async function publicRoutes(c) {
     const pp = passwordProblem(body.password, username); if (pp) return send(res, 400, { error: pp }), true;
     if (body.password !== body.password2) return send(res, 400, { error: 'Konfirmasi kata sandi tidak sama.' }), true;
     // Atomik: hanya berhasil jika belum ada pengguna sama sekali (dua permintaan bersamaan tidak bisa membuat dua Pemilik)
-    const u = (await db.run("INSERT INTO users(username,name,role,pass_hash) SELECT ?,?,'pemilik',? WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING *", [username, name, hashPassword(body.password)])).rows[0];
+    const passHash = hashPassword(body.password);
+    // Kunci penasihat transaksi membuat dua permintaan pengaturan awal yang bersamaan antre satu per satu. Tanpa kunci ini, pada isolasi bawaan Postgres
+    // (READ COMMITTED) keduanya sama-sama melihat tabel kosong dan sama-sama lolos, sehingga bisa terbentuk dua akun Pemilik.
+    const u = await tx(async t => {
+      await t.run('SELECT pg_advisory_xact_lock(727302)');
+      return (await t.run("INSERT INTO users(username,name,role,pass_hash) SELECT ?,?,'pemilik',? WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING *", [username, name, passHash])).rows[0];
+    });
     if (!u) return send(res, 409, { error: 'Pengaturan awal sudah selesai. Silakan masuk.' }), true;
     await audit(u, ip, 'setup', 'akun pemilik dibuat');
     try { await seedDemo(); } catch (e) { console.error('data contoh gagal dibuat:', e.message); }   // agar aplikasi tidak kosong saat pertama dibuka (bisa dihapus dari menu Toko)
