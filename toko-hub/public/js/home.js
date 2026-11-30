@@ -3,6 +3,46 @@ import { $, esc, ic, api, S, can, rp, rpS, num, pctS, tgl, dec, dn, pfDot, PF, r
 const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 export const labaBelumBisa = t => t.hppKosong > 0 && t.hpp === 0;   // modal belum diisi: laba tidak boleh tampil seolah akurat
 
+// ---------- Pesanan realtime ----------
+// Server mengisi data dari webhook TikTok (instan) atau, sebagai cadangan, dari penyegaran yang dipicu halaman ini (±1 menit).
+// Halaman hanya membaca database tiap 8 detik; pesanan baru disorot sebentar.
+const WIB_MS = 7 * 3600e3, jam = iso => (iso ? new Date(Date.parse(iso) + WIB_MS).toISOString().slice(11, 16) : '');
+const LST = { proses: ['Diproses', 'warn'], dikirim: ['Dikirim', 'info'], selesai: ['Selesai', 'ok'], batal: ['Batal', 'bad'] };
+let liveTimer = null, liveSeen = new Set(), liveFirst = true;
+export const stopLive = () => { if (liveTimer) clearInterval(liveTimer); liveTimer = null; };
+function liveCard() {
+  return `<div class="card" id="live"><div class="ch"><h3><span class="livedot off" id="liveDot"></span>Pesanan realtime</h3><span class="mut small" id="liveStamp">memuat…</span></div>
+    <div class="grid g3"><div><div class="kl"><span>Pesanan hari ini</span></div><div class="big" id="liveN">-</div></div>
+      <div><div class="kl"><span>Omzet hari ini</span></div><div class="big" id="liveRp">-</div></div>
+      <div><div class="kl"><span>Status pesanan</span></div><div class="lchips" id="liveSt"></div></div></div>
+    <div class="rows" id="liveRows" style="margin-top:12px"></div><p class="small mut" id="liveNote" style="margin:8px 0 0"></p></div>`;
+}
+function paintLive(d) {
+  const by = d.byStatus || {}, rows = d.latest || [];
+  $('#liveN').textContent = num(d.count); $('#liveRp').textContent = rp(d.omzet);
+  $('#liveSt').innerHTML = ['proses', 'dikirim', 'selesai', 'batal'].map(k => `<span class="badge ${LST[k][1]}">${LST[k][0]} ${num(by[k] || 0)}</span>`).join(' ');
+  $('#liveRows').innerHTML = rows.length ? rows.map(o => {
+    const it = o.items || [], first = it[0], more = it.length - 1, qty = it.reduce((a, i) => a + Number(i.qty || 0), 0), st = LST[o.status] || [o.status, ''];
+    const fresh = !liveFirst && !liveSeen.has(o.order_no);
+    return `<div class="row3 lrow${fresh ? ' flash' : ''}"><div class="rn"><b>${pfDot(o.platform)}${esc(first ? first.name : 'Pesanan ' + o.order_no)}${more > 0 ? ` <span class="mut">+${more} lainnya</span>` : ''}</b><span class="sub">${esc(o.shop)} · ${o.ordered_at ? jam(o.ordered_at) + ' WIB' : tgl(o.day)} · #${esc(String(o.order_no).slice(-6))}</span></div><div class="rv"><span>${num(qty)} barang</span><b>${rp(o.gross)}</b></div><div class="rv"><span>&nbsp;</span>${badge(st[0], st[1])}</div></div>`;
+  }).join('') : empty('Belum ada pesanan hari ini atau kemarin.');
+  rows.forEach(o => liveSeen.add(o.order_no)); liveFirst = false;
+  const upd = d.refreshedAt || d.webhookAt, wh = d.webhookAt && Date.now() - Date.parse(d.webhookAt) < 24 * 3600e3;
+  $('#liveStamp').textContent = 'diperbarui ' + new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' WIB';
+  $('#liveDot').className = 'livedot' + (upd && Date.now() - Date.parse(upd) < 5 * 60e3 ? '' : ' off');
+  $('#liveNote').textContent = wh ? `Webhook TikTok aktif (terakhir ${jam(d.webhookAt)} WIB): pesanan baru muncul dalam hitungan detik.` : 'Webhook TikTok belum menerima kabar: pesanan baru terlihat dalam ±1 menit selama halaman ini terbuka.';
+}
+export function startLive() {
+  stopLive(); liveSeen = new Set(); liveFirst = true;
+  const tick = async () => {
+    if (!$('#live')) return stopLive();   // halaman sudah berganti
+    if (document.hidden) return;
+    try { paintLive(await api(`/api/live?platform=${S.f.platform}&shop=${S.f.shop || 0}`)); }
+    catch { const el = $('#liveStamp'); if (el) el.textContent = 'terputus, mencoba lagi…'; }
+  };
+  tick(); liveTimer = setInterval(tick, 8000);
+}
+
 function calendar(series, today, netral) {
   const [y, m] = today.split('-').map(Number), lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7, n = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const by = Object.fromEntries(series.map(d => [d.day, d]));
@@ -30,6 +70,7 @@ export async function pageHome() {
   const lv = { bahaya: ['Segera', 'bad'], perhatian: ['Perlu dicek', 'warn'], info: ['Info', 'info'] };
   const sIcon = { sehat: 'check', waspada: 'warn', bahaya: 'warn' }[a.status];
   return head('Ringkasan', 'grid', `${tgl(r.from)} s/d ${tgl(r.to)}`) + `
+  ${liveCard()}
   ${checklist(st.steps)}
   <div class="status s-${a.status}"><span class="si">${ic(sIcon, 18)}</span><div><b>${esc(a.headline)}</b><ul>${a.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div></div>
   <div class="grid g3">

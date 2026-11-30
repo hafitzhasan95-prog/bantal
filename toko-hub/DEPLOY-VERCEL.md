@@ -47,6 +47,21 @@ Kalau salah satu variabel wajib belum diisi, aplikasi tidak diam: halaman menamp
 - Jadwal Vercel masih **beta**. Pada paket Hobby, selang terpendek 15 menit (jam tayang digeser acak sampai 15 menit). Tombol *Sinkronkan semua* di menu Toko tetap tersedia kapan saja.
 - Satu permintaan fungsi dibatasi **300 detik** (paket Hobby). Sinkron berjalan toko demi toko dan tiap toko disimpan sendiri-sendiri, jadi jika satu putaran terpotong, toko yang sudah selesai tetap tersimpan.
 
+## Pesanan realtime (Ringkasan) dan webhook TikTok
+
+Di atas halaman Ringkasan ada panel **Pesanan realtime**: jumlah dan omzet hari ini, hitungan per status, dan 15 pesanan terbaru. Halaman membaca database tiap 8 detik; pesanan baru disorot sebentar.
+
+Pesanan baru masuk ke database lewat dua jalur:
+
+1. **Webhook TikTok (hitungan detik).** Daftarkan alamat `BASE_URL/api/webhook/tiktok` di Partner Center (pengaturan Webhook pada aplikasi Anda; nama menu bisa berbeda) untuk kejadian perubahan status pesanan. Alamat ini publik karena dipanggil server TikTok. Isi webhook **tidak dipercaya**: ia hanya isyarat "ada yang berubah", lalu aplikasi mengambil ulang pesanan 3 hari terakhir dari API TikTok memakai token toko. Webhook palsu tidak bisa menyuntikkan pesanan. Penyegaran dibatasi kira-kira sekali per 15 detik; banyak webhook sekaligus digabung jadi satu penyegaran susulan.
+2. **Cadangan tanpa webhook (±1 menit).** Selama Ringkasan terbuka dan tidak ada penyegaran selama semenit, halaman ikut memicu penyegaran. Jadi panel tetap hidup walau webhook belum diatur.
+
+Catatan:
+- Tanda tangan webhook (header `Authorization`) saat ini hanya **dicatat** (cocok/beda), belum dipakai untuk menolak, karena skemanya belum diverifikasi dengan webhook asli. Pengaman utamanya adalah isi webhook tidak dipercaya.
+- Jika `ALLOWED_IPS` diisi, webhook TikTok ikut terblokir; untuk pembatasan IP pakai Vercel Firewall.
+- Skema database naik ke versi 2 (kolom `orders.ordered_at`, waktu pesanan dibuat). Migrasi berjalan otomatis saat permintaan pertama; pesanan lama terisi `ordered_at` pada penyegaran berikutnya.
+- Log sinkron kini mencatat jumlah halaman dan `total_count` dari TikTok. Jika jumlah pesanan terambil beda dari `total_count`, selisihnya terlihat di Toko → Catatan koneksi.
+
 ## Cadangan dan data
 
 - Data ada di Postgres, bukan di Vercel. Aktifkan cadangan/PITR sesuai paket Neon Anda, dan sesekali ekspor dengan `pg_dump "$DATABASE_URL" > cadangan.sql`.

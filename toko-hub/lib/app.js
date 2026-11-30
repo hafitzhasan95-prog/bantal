@@ -2,12 +2,12 @@
 // Tidak menyimpan keadaan apa pun di memori proses: semuanya di database, supaya aman dijalankan di banyak instance serverless.
 import crypto from 'node:crypto';
 import { cfg, ConfigError } from './env.js';
-import { db, tx, insertMany, chunks } from './db.js';
+import { db, tx, insertMany, chunks, getSetting, setSetting } from './db.js';
 import { seedDemo, deleteDemo } from './seed.js';
-import { parseFilter, summary, series, productReport, adsReport, creatorsReport } from './analytics.js';
+import { parseFilter, summary, series, productReport, adsReport, creatorsReport, liveReport } from './analytics.js';
 import { buildAlerts, buildAdvice } from './alerts.js';
 import { analyze } from './analysis.js';
-import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee } from './sync.js';
+import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee, refreshRecent } from './sync.js';
 import { parseCsv, num, dateStr } from './csv.js';
 import { today } from './dates.js';
 import { importShopeeFile } from './importer.js';
@@ -24,6 +24,7 @@ const LOOP_IPS = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const MAX_DIRECT = 4.4e6;       // batas badan permintaan Vercel 4,5 MB
 const MAX_FILE = 40e6;          // batas file Excel (setelah potongan digabung)
 const MAX_CHUNKS = 40;
+const LIVE_STALE = Number(process.env.LIVE_STALE_MS || 60000);   // bila tak ada penyegaran selama ini, halaman Ringkasan yang terbuka memicunya (cadangan webhook)
 
 export const clientIp = req => {
   const ra = req.socket?.remoteAddress || '', xff = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
@@ -96,12 +97,38 @@ function routePerm(m, p) {
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
-  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa)$/.test(p)) return ['keuangan:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
+}
+
+const sameStr = (a, b) => { const x = crypto.createHash('sha256').update(String(a)).digest(), y = crypto.createHash('sha256').update(String(b)).digest(); return crypto.timingSafeEqual(x, y); };
+const ms = s => (s ? Date.parse(s) || 0 : 0);
+
+// Webhook TikTok Shop (pesanan baru / status berubah). PENTING: isi webhook TIDAK dipercaya. Ia hanya isyarat "ada yang berubah";
+// datanya diambil ulang dari API TikTok memakai token toko kita sendiri, jadi webhook palsu tidak bisa menyuntikkan pesanan.
+// Tanda tangan (CEK: dugaan Authorization = HMAC-SHA256(app_secret, app_key + badan), belum diverifikasi dengan webhook asli) hanya DICATAT, belum dipakai menolak.
+// Penyegarannya dibatasi di sync.js (refreshRecent), jadi banjir permintaan tidak membanjiri API TikTok.
+async function tiktokWebhook(req, res) {
+  if (req.method !== 'POST') return send(res, 405, { error: 'Gunakan POST.' }, { allow: 'POST' });
+  let raw; try { raw = await readRaw(req, 256e3, 'Data terlalu besar'); } catch (e) { return send(res, e.status || 400, { error: e.message }); }
+  let j = {}; try { j = JSON.parse(raw.toString('utf8') || '{}'); } catch { /* bukan JSON: tetap dijawab 200; tidak ada yang dipercaya dari isinya */ }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) j = {};
+  send(res, 200, { ok: true });
+  bg((async () => {
+    const hdr = String(req.headers.authorization || '').trim();
+    let sig = 'tanpa-header';
+    if (hdr && cfg.tiktok.appSecret) sig = sameStr(hdr, crypto.createHmac('sha256', cfg.tiktok.appSecret).update(cfg.tiktok.appKey + raw.toString('utf8')).digest('hex')) ? 'cocok' : 'beda';
+    const prev = await getSetting('tiktok_webhook_last');
+    await Promise.all([setSetting('tiktok_webhook_last', new Date().toISOString()), setSetting('tiktok_webhook_sig', sig)]);
+    // Catatan koneksi hanya 60 baris: catat bila sudah lama sepi saja, jangan dibanjiri tiap perubahan status pesanan.
+    if (!prev || Date.now() - ms(prev) > 30 * 60e3) await logEvent('tiktok', 'webhook diterima', true, `tipe=${String(j.type ?? '?').slice(0, 20)} toko=${String(j.shop_id ?? '?').slice(0, 30)} tanda-tangan=${sig}`);
+    await refreshRecent({ shopExternalId: j.shop_id });
+  })());
 }
 
 async function api(req, res, url) {
   const p = url.pathname, m = req.method, q = Object.fromEntries(url.searchParams), ip = clientIp(req);
+  if (p === '/api/webhook/tiktok') return tiktokWebhook(req, res);   // publik (dipanggil server TikTok); sebelum pemeriksaan login dan badan JSON
   if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
     let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}
     if (!ok) return send(res, 403, { error: 'Asal permintaan tidak dikenali.' });
@@ -139,6 +166,12 @@ async function api(req, res, url) {
 
   // --- Ringkasan & laporan
   const f = parseFilter(q);
+  if (p === '/api/live') {
+    const rep = await liveReport(f);
+    // Cadangan bila webhook belum aktif: halaman yang terbuka ikut memicu penyegaran (dibatasi kunci di database); hasilnya terlihat di pemanggilan berikutnya.
+    if (Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());
+    return send(res, 200, rep);
+  }
   if (p === '/api/home') { const s = await summary(f); const [advice, top] = await Promise.all([buildAdvice(f, s), productReport(f)]); return send(res, 200, { ...s, advice, topProducts: top.rows.slice(0, 5) }); }
   if (p === '/api/summary') return send(res, 200, await summary(f));
   if (p === '/api/daily') return send(res, 200, { series: await series(f) });

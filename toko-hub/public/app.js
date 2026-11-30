@@ -1,7 +1,7 @@
 // Toko Hub: pintu masuk. Router, navigasi berizin, akun, tema.
 import { $, $$, S, api, ic, esc, can, saveState, filterHtml, loading, closeModal, toast } from './js/core.js';
 import { showLogin, showMustChange, openAccount, pageTim } from './js/auth.js';
-import { pageHome } from './js/home.js';
+import { pageHome, startLive, stopLive } from './js/home.js';
 import { pageProduk, prodTable } from './js/produk.js';
 import { pageIklan } from './js/iklan.js';
 import { pageKreator, kreatorBody } from './js/kreator.js';
@@ -11,7 +11,7 @@ import { pageToko } from './js/toko.js';
 
 const KEU = ['keuangan:lihat'];
 const PAGES = {
-  dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, perm: KEU, group: 'Ringkasan' },
+  dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, after: startLive, perm: KEU, group: 'Ringkasan' },
   analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisa, filter: true, perm: KEU, group: 'Ringkasan' },
   peringatan: { label: 'Peringatan', icon: 'bell', fn: pageAlerts, perm: KEU, group: 'Ringkasan' },
   produk: { label: 'Laba produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },
@@ -32,6 +32,7 @@ async function render() {
   if (!S.user) return;
   let key = (location.hash.replace(/^#\/?/, '').split('?')[0]) || '';
   if (!PAGES[key] || !visible(key)) key = Object.keys(PAGES).find(visible);
+  stopLive();
   const page = PAGES[key], my = ++S.token;
   nav(key); $('#view').innerHTML = loading();
   try {

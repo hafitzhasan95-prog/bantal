@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { db, getSetting } from './db.js';
 import { today, addDays, daysBetween, eachDay } from './dates.js';
 
 // ---------- Filter ----------
@@ -220,4 +220,21 @@ export async function creatorsReport(f) {
   });
   const t = rows.reduce((a, r) => ({ omzet: a.omzet + r.omzetPeriode, komisi: a.komisi + r.komisiPeriode, biayaSampel: a.biayaSampel + r.sampelBiaya, n: a.n + r.sampelJumlah }), { omzet: 0, komisi: 0, biayaSampel: 0, n: 0 });
   return { filter: f, tanpaNama: { pesanan: un.n, omzet: un.omzet, komisi: un.kom }, rows, totals: { ...t, kreator: rows.length, aktif: rows.filter(r => ['aktif', 'sudah_posting'].includes(r.status)).length } };
+}
+
+// ---------- Tampilan pesanan realtime (panel di atas Ringkasan) ----------
+// Hanya membaca database; datanya diisi webhook TikTok / penyegaran cepat (lihat sync.js). "Hari ini" mengikuti WIB, sama seperti kartu lain.
+export async function liveReport(f) {
+  const ids = await shopIds({ platform: f.platform, shop: f.shop }), L = inList(ids), day = today();
+  const [tot, st, latest, refreshedAt, webhookAt] = await Promise.all([
+    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet FROM orders WHERE shop_id IN ${L} AND day=? AND status!='batal'`, [day]),
+    db.all(`SELECT status, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND day=? GROUP BY status`, [day]),
+    db.all(`SELECT o.order_no, o.day, o.ordered_at, o.status, o.gross, s.name AS shop, s.platform,
+              (SELECT json_agg(json_build_object('name', i.name, 'qty', i.qty) ORDER BY i.id) FROM order_items i WHERE i.order_id=o.id) AS items
+            FROM orders o JOIN shops s ON s.id=o.shop_id
+            WHERE o.shop_id IN ${L} AND o.day >= ?
+            ORDER BY COALESCE(o.ordered_at, o.day) DESC, o.id DESC LIMIT 15`, [addDays(day, -1)]),
+    getSetting('live_refresh'), getSetting('tiktok_webhook_last'),
+  ]);
+  return { today: day, count: tot.n, omzet: tot.omzet, byStatus: Object.fromEntries(st.map(r => [r.status, r.n])), latest, refreshedAt, webhookAt, now: new Date().toISOString() };
 }

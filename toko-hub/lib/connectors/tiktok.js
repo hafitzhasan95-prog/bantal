@@ -55,15 +55,16 @@ export async function listShops(t) {
 
 const STATUS = { COMPLETED: 'selesai', DELIVERED: 'dikirim', IN_TRANSIT: 'dikirim', AWAITING_COLLECTION: 'proses', AWAITING_SHIPMENT: 'proses', ON_HOLD: 'proses', UNPAID: 'batal', CANCELLED: 'batal', PARTIALLY_SHIPPING: 'proses' };
 
-export async function fetchAll(t, shop, from, to) {
+export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
   const ctx = { cipher: shop.extra.cipher };
   const out = { orders: [], products: [], ads: [] };
   const t0 = Math.floor(Date.parse(from + 'T00:00:00+07:00') / 1000), t1 = Math.floor(Date.parse(to + 'T23:59:59+07:00') / 1000) + 1;
 
   // 1) Pesanan
-  let pageToken = '';
+  let pageToken = '', pages = 0, total = null;
   do {
     const d = await call(t, ctx, 'POST', '/order/202309/orders/search', { page_size: 50, sort_field: 'create_time', sort_order: 'DESC', ...(pageToken ? { page_token: pageToken } : {}) }, { create_time_ge: t0, create_time_lt: t1 });
+    pages++; if (d.total_count != null) total = Number(d.total_count);   // CEK: nama field total_count dari dokumentasi publik; dicatat agar selisih jumlah pesanan terlihat
     for (const o of d.orders || []) {
       const items = new Map();
       // CEK: pada versi 202309 tiap unit barang biasanya muncul sebagai satu baris line_items
@@ -75,12 +76,15 @@ export async function fetchAll(t, shop, from, to) {
       const pay = o.payment || {};
       out.orders.push({
         order_no: String(o.id), day: toDay(new Date(o.create_time * 1000)), status: STATUS[o.status] || 'proses',
+        ordered_at: o.create_time ? new Date(Number(o.create_time) * 1000).toISOString() : null,
         gross: Number(pay.sub_total ?? pay.total_amount ?? 0), settled: null, settled_day: null, items: [...items.values()],
       });
     }
     pageToken = d.next_page_token || '';
     await sleep(150);
   } while (pageToken);
+  out.stats = { pages, total };
+  if (ordersOnly) return out;   // penyegaran cepat (realtime): tanpa pencairan & produk
 
   // 2) Pencairan (statement). CEK: nama field & endpoint transaksi per statement
   try {
