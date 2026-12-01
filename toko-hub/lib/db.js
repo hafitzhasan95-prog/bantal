@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
@@ -262,6 +262,9 @@ ALTER TABLE creators ADD COLUMN IF NOT EXISTS profile_url TEXT;
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS address TEXT;       -- alamat kirim sampel
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS last_contact TEXT;
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS source TEXT DEFAULT 'manual';   -- manual | tiktok (dibuat otomatis dari pesanan afiliasi)
+-- Pengisian ulang sekali jalan (blok ini hanya dijalankan saat versi skema naik): kreator yang dibuat otomatis dari pesanan afiliasi sebelum kolom source ada
+-- ikut bernilai 'manual' karena nilai bawaan. Ciri kreator otomatis: status aktif, punya akun, dan tidak ada data isian manual (pengikut, bidang, kontak, catatan, komisi).
+UPDATE creators SET source='tiktok' WHERE source='manual' AND demo=0 AND handle IS NOT NULL AND status='aktif' AND followers IS NULL AND niche IS NULL AND contact IS NULL AND notes IS NULL AND commission_pct IS NULL;
 ALTER TABLE samples ADD COLUMN IF NOT EXISTS ship_cost DOUBLE PRECISION DEFAULT 0;   -- ongkir kirim sampel
 CREATE TABLE IF NOT EXISTS videos(     -- performa video toko dari analitik TikTok (jendela 30 hari terakhir saat sinkron) + keterlibatan
   shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,

@@ -98,16 +98,20 @@ try {
   await srv2.stop(); srv2 = null; await srv.stop();
   const sebelum = (await tdb.query('SELECT COUNT(*)::int AS n FROM orders')).rows[0].n;
   await tdb.query('ALTER TABLE orders DROP COLUMN ordered_at');   // menyerupai database v1 (indeksnya ikut hilang)
+  await tdb.query("INSERT INTO creators(name, handle, status, source) VALUES ('autoku', '@autoku', 'aktif', 'manual'), ('Manualku', '@manualku', 'prospek', 'manual'), ('Manual aktif', '@manualaktif', 'aktif', 'manual')");   // dua kreator sebelum kolom source ada: satu dibuat otomatis, dua dicatat manual
+  await tdb.query("UPDATE creators SET followers=5000 WHERE handle='@manualaktif'");
   await tdb.query("UPDATE settings SET value='1' WHERE k='schema_version'");
   srv3 = await startServer(env);
-  await ok('migrasi v1 -> v3 pada database berisi data: kolom ordered_at & kolom/tabel baru muncul, versi 3, semua pesanan utuh, aplikasi tetap jalan', async () => {
+  await ok('migrasi v1 -> v5 pada database berisi data: kolom ordered_at & kolom/tabel baru muncul, versi 3, semua pesanan utuh, aplikasi tetap jalan', async () => {
     assert.equal((await get('/api/live', {}, srv3.base)).s, 200);
-    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '4');
+    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '5');
     assert.equal((await tdb.query("SELECT COUNT(*)::int AS n FROM information_schema.columns WHERE table_name='orders' AND column_name IN ('ordered_at','pstatus','cancel_by','is_cod','is_sample','fee_total','fee_json')")).rows[0].n, 7);
     assert.equal((await tdb.query("SELECT COUNT(*)::int AS n FROM information_schema.tables WHERE table_name='shop_daily'")).rows[0].n, 1);
     assert.equal((await tdb.query('SELECT COUNT(*)::int AS n FROM orders')).rows[0].n, sebelum);
     assert.equal((await tdb.query("SELECT COUNT(*)::int AS n FROM pg_indexes WHERE indexname='ix_orders_ordered_at'")).rows[0].n, 1);
     assert.equal((await get('/api/home?platform=tiktok', {}, srv3.base)).s, 200);
+    const src = Object.fromEntries((await tdb.query("SELECT handle, source FROM creators WHERE handle IN ('@autoku','@manualku','@manualaktif')")).rows.map(r => [r.handle, r.source]));
+    assert.deepEqual(src, { '@autoku': 'tiktok', '@manualku': 'manual', '@manualaktif': 'manual' }, 'kreator otomatis lama ditandai tiktok; yang punya isian manual atau belum aktif tetap manual');
   });
   await ok('setelah migrasi, penyegaran cepat mengisi ordered_at pada pesanan lama (data yang sudah ada tidak perlu diimpor ulang)', async () => {
     await get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: JSON.stringify({ type: 1, shop_id: 'S1' }) }, srv3.base);   // srv pertama sudah dimatikan
