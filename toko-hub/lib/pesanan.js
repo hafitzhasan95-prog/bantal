@@ -18,12 +18,36 @@ const pihakOf = c => PIHAK[String(c || '').toUpperCase()] || 'Tidak diketahui';
 const R = v => (v == null ? null : Math.round(v));
 const hashShort = h => String(h || '').slice(0, 6);
 
-async function feeRates(L, day) {
+export async function feeRates(L, day) {
   const r = await db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS rev, COALESCE(SUM(fee_total),0) AS fee,
       COALESCE(SUM((fee_json::json->>'komisi_afiliasi')::float8),0) AS aff, COALESCE(SUM((fee_json::json->>'ongkir')::float8),0) AS ship
     FROM orders WHERE shop_id IN ${L} AND fee_total IS NOT NULL AND fee_json IS NOT NULL AND status!='batal' AND COALESCE(is_sample,0)=0 AND gross > 0 AND day BETWEEN ? AND ?`, [addDays(day, -60), day]);
   if (r.n < 20 || r.rev <= 0) return null;   // data pencairan belum cukup untuk memperkirakan biaya
   return { n: r.n, other: (r.fee - r.aff - r.ship) / r.rev, ship: r.ship / r.n };
+}
+
+// Ekonomi satu pesanan: dipakai halaman Pesanan dan Analisa harian supaya rumusnya SAMA.
+// ctx: { hpp: Map("shop|sku" -> modal), rates: hasil feeRates() atau null, ad: o => ({ spend, rev }) alokasi iklan (spend hari itu, total omzet hari itu) }
+export function economics(o, its, ctx) {
+  const kat = catOf(o), sell = kat !== 'batal' && kat !== 'belumDibayar' && !o.is_sample, revenue = sell ? o.gross : 0, key = i => o.shop_id + '|' + i.sku;
+  const qty = its.reduce((a, i) => a + i.qty, 0);
+  const noHpp = its.length === 0 || its.some(i => !ctx.hpp.has(key(i))), modal = its.reduce((a, i) => a + i.qty * (ctx.hpp.get(key(i)) || 0), 0);
+  // biaya marketplace: aktual (sudah cair) atau estimasi
+  let biaya = null, rinci = null, aktual = false, diterima = null;
+  if (sell) {
+    if (o.fee_total != null) { biaya = o.fee_total; try { rinci = JSON.parse(o.fee_json || '{}'); } catch { rinci = {}; } aktual = true; diterima = o.settled; }
+    else if (ctx.rates) {
+      const aff = o.commission || 0, lain = revenue * ctx.rates.other;
+      biaya = lain + ctx.rates.ship + aff; rinci = { biaya_platform_estimasi: lain, ongkir: ctx.rates.ship, komisi_afiliasi: aff }; diterima = revenue - biaya;
+    }
+  }
+  const ad = ctx.ad ? ctx.ad(o) : { spend: 0, rev: 0 }, iklan = sell && ad.spend > 0 && ad.rev > 0 ? ad.spend * (revenue / ad.rev) : 0;
+  let untung = null, alasanTanpa = null;
+  if (!sell) alasanTanpa = o.is_sample ? 'pesanan sampel' : kat === 'batal' ? 'dibatalkan' : 'belum dibayar';
+  else if (noHpp) alasanTanpa = 'modal (HPP) belum diisi';
+  else if (biaya == null) alasanTanpa = 'biaya belum bisa diestimasi (data pencairan belum cukup)';
+  else untung = diterima - modal - iklan;
+  return { kat, sell, revenue, qty, noHpp, modal, biaya, rinci, aktual, diterima, iklan, untung, alasanTanpa };
 }
 
 export async function pesananReport(f, day) {
@@ -58,30 +82,14 @@ export async function pesananReport(f, day) {
   // revenue per toko hari itu (dasar alokasi iklan)
   const selling = o => catOf(o) !== 'batal' && catOf(o) !== 'belumDibayar' && !o.is_sample;
   const dayRev = new Map(); for (const o of rows) if (selling(o)) dayRev.set(o.shop_id, (dayRev.get(o.shop_id) || 0) + o.gross);
-  const adBy = new Map(adRows.map(a => [a.shop_id, a.spend]));
+  const adBy = new Map(adRows.map(a => [a.shop_id, a.spend])), ctx = { hpp, rates, ad: o => ({ spend: adBy.get(o.shop_id) || 0, rev: dayRev.get(o.shop_id) || 0 }) };
 
   const out = [], S = { total: rows.length, belumDibayar: 0, belumDiproses: 0, diproses: 0, batal: 0, sampel: 0, omzet: 0, pesananJual: 0, untung: 0, untungDihitung: 0, untungEstimasi: 0, tanpaModal: 0, tanpaBiaya: 0, iklanTotal: 0 };
   const batalPihak = new Map(), batalAlasan = new Map(), sumber = { affiliator: { n: 0, omzet: 0 }, lainnya: { n: 0, omzet: 0 } }, pembeli = { baru: 0, repeat: 0, tidakDiketahui: 0 };
   for (const o of rows) {
     const kat = catOf(o); S[kat]++; if (o.is_sample) S.sampel++;
     const its = (itemsBy.get(o.id) || []).map(i => ({ nama: i.name || i.sku, qty: i.qty, harga: i.price, sku: i.sku }));
-    const qty = its.reduce((a, i) => a + i.qty, 0), sell = selling(o), revenue = sell ? o.gross : 0;
-    const noHpp = its.length === 0 || its.some(i => !hpp.has(o.shop_id + '|' + i.sku)), modal = its.reduce((a, i) => a + i.qty * (hpp.get(o.shop_id + '|' + i.sku) || 0), 0);
-    // biaya marketplace: aktual (sudah cair) atau estimasi
-    let biaya = null, rinci = null, aktual = false, diterima = null;
-    if (sell) {
-      if (o.fee_total != null) { biaya = o.fee_total; try { rinci = JSON.parse(o.fee_json || '{}'); } catch { rinci = {}; } aktual = true; diterima = o.settled; }
-      else if (rates) {
-        const aff = o.commission || 0, lain = revenue * rates.other;
-        biaya = lain + rates.ship + aff; rinci = { biaya_platform_estimasi: lain, ongkir: rates.ship, komisi_afiliasi: aff }; diterima = revenue - biaya;
-      }
-    }
-    const adDay = adBy.get(o.shop_id), iklan = sell && adDay > 0 && (dayRev.get(o.shop_id) || 0) > 0 ? adDay * (revenue / dayRev.get(o.shop_id)) : 0;
-    let untung = null, alasanTanpa = null;
-    if (!sell) alasanTanpa = o.is_sample ? 'pesanan sampel' : kat === 'batal' ? 'dibatalkan' : 'belum dibayar';
-    else if (noHpp) alasanTanpa = 'modal (HPP) belum diisi';
-    else if (biaya == null) alasanTanpa = 'biaya belum bisa diestimasi (data pencairan belum cukup)';
-    else untung = diterima - modal - iklan;
+    const { sell, revenue, qty, noHpp, modal, biaya, rinci, aktual, diterima, iklan, untung, alasanTanpa } = economics(o, its, ctx);
     if (sell) { S.pesananJual++; S.omzet += revenue; S.iklanTotal += iklan; if (noHpp) S.tanpaModal++; if (biaya == null) S.tanpaBiaya++; }
     if (untung != null) { S.untung += untung; S.untungDihitung++; if (!aktual) S.untungEstimasi++; }
     // pembatalan

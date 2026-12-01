@@ -17,6 +17,7 @@ import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
 import { diagEnabled, diagAuthorized, runDiag, runLaporan } from './diag.js';
 import { pesananReport } from './pesanan.js';
+import { analisaHarian } from './analisa-harian.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
 // Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
@@ -99,7 +100,7 @@ function routePerm(m, p) {
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
-  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan)$/.test(p)) return ['keuangan:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan|analisa-harian)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
 }
 
@@ -183,6 +184,7 @@ async function api(req, res, url) {
     if (Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());
     return send(res, 200, rep);
   }
+  if (p === '/api/analisa-harian') return send(res, 200, await analisaHarian(f, q.from, q.to));
   if (p === '/api/pesanan') {   // halaman Pesanan harian; untuk hari ini ikut memicu penyegaran cadangan seperti /api/live
     const rep = await pesananReport(f, q.day);
     if (rep.hariIni && Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());

@@ -3,6 +3,7 @@ import { $, $$, S, api, ic, esc, can, saveState, filterHtml, loading, closeModal
 import { showLogin, showMustChange, openAccount, pageTim } from './js/auth.js';
 import { pageHome, startLive, stopLive } from './js/home.js';
 import { pagePesanan, startPesanan, stopPesanan } from './js/pesanan.js';
+import { pageAnalisaHarian } from './js/analisa-harian.js';
 import { pageProduk, prodTable } from './js/produk.js';
 import { pageIklan } from './js/iklan.js';
 import { pageKreator, kreatorBody } from './js/kreator.js';
@@ -14,6 +15,7 @@ const KEU = ['keuangan:lihat'];
 const PAGES = {
   dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, after: startLive, perm: KEU, group: 'Ringkasan' },
   pesanan: { label: 'Pesanan', icon: 'cart', fn: pagePesanan, after: startPesanan, perm: KEU, group: 'Ringkasan' },
+  analisaharian: { label: 'Analisa harian', icon: 'chart', fn: pageAnalisaHarian, perm: KEU, group: 'Ringkasan' },
   analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisa, filter: true, perm: KEU, group: 'Ringkasan' },
   peringatan: { label: 'Peringatan', icon: 'bell', fn: pageAlerts, perm: KEU, group: 'Ringkasan' },
   produk: { label: 'Laba produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },

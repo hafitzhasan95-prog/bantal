@@ -74,6 +74,23 @@ Tiap sinkron TikTok juga menarik **pesanan afiliasi** (`POST /affiliate_seller/2
 - Tombol **Toko → Uji koneksi kreator & afiliasi TikTok (diagnostik)** menampilkan bentuk respons (tanpa nilai) bila perlu menelusuri masalah.
 - Belum ada: pencarian kreator baru di marketplace (semua versi yang dicoba ditolak "Invalid API version"), dan iklan TikTok (butuh TikTok Marketing API terpisah).
 
+## Pesanan harian dan Analisa harian
+
+**Pesanan** (menu Ringkasan → Pesanan) menampilkan satu hari: status (belum dibayar / belum diproses / diproses-dikirim / dibatalkan beserta pihak dan alasan), omzet, dan untung/rugi per pesanan. Klik baris untuk rincian biaya.
+
+- Untung per pesanan = uang cair (settlement TikTok, sudah dipotong semua biaya) − modal (HPP) − alokasi iklan. API TikTok **tidak memberi biaya sebelum pesanan cair**, jadi pesanan yang belum cair diestimasi dari rata-rata 60 hari pesanan cair (persen biaya di luar ongkir dan komisi kreator, ongkir rata-rata, dan komisi kreator yang diketahui). Ditandai "estimasi" di layar; butuh minimal 20 pesanan cair.
+- Tanpa modal (HPP) untung tidak dihitung (tidak ditebak). Nama produk berformat "Judul etalase · Varian"; modal diisi per judul + varian di menu Toko.
+- Pembeli disamarkan dengan HMAC satu arah (kunci dari `APP_SECRET`); ID pembeli asli tidak disimpan. Deteksi pembeli repeat hanya dari data yang tersimpan (sinkron 35-90 hari + impor Shopee).
+- Iklan belum dipisahkan dari pesanan organik (menunggu fitur Iklan); asal pesanan hanya membedakan kreator (afiliator) dan lainnya.
+
+**Analisa harian** (hari ini, kemarin, 7 hari, 30 hari, 3 bulan): GMV, pesanan, pembeli, pengunjung, tayangan, CTR, dan konversi diambil langsung dari analitik TikTok (`/analytics/202405/shop/performance`, tabel `shop_daily`) agar sama dengan Seller Center; omzet bersih, biaya, modal, dan untung dari pesanan dengan rumus yang sama seperti halaman Pesanan. Analitik hari berjalan biasanya belum terbit (tertunda sekitar sehari): hari itu ditandai dan tidak ikut grafik; perubahan dibanding periode sebelumnya memakai rata-rata per hari bila jumlah hari beranalitik berbeda. Butuh izin Analytics di aplikasi TikTok.
+
+GMV TikTok dan omzet bersih di aplikasi bisa berbeda (omzet bersih dihitung setelah semua diskon dan tanpa pesanan batal); di toko pertama yang diuji selisihnya 10-25%.
+
+## Diagnostik pengembang (mati bawaan)
+
+`POST /api/diag/tiktok` dan `POST /api/diag/laporan` hanya ada bila `DIAG_TOKEN` (>= 32 karakter) diisi di Environment Variables, dan wajib header `x-diag-token`. Hanya-baca: endpoint TikTok dibatasi daftar putih, yang dikembalikan hanya bentuk respons / angka (tanpa nama, alamat, ID, atau kode pembeli). Hapus variabelnya untuk mematikan. Lihat `lib/diag.js`.
+
 ## Cadangan dan data
 
 - Data ada di Postgres, bukan di Vercel. Aktifkan cadangan/PITR sesuai paket Neon Anda, dan sesekali ekspor dengan `pg_dump "$DATABASE_URL" > cadangan.sql`.
