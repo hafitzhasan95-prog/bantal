@@ -85,6 +85,12 @@ try {
     assert.equal(bad.s, 200); assert.ok(bad.j.steps.every(s => !s.ok && /tidak diizinkan/.test(s.error)), JSON.stringify(bad.j.steps.map(s => s.error)));
     assert.equal(seen.length, 0, 'tidak ada yang boleh sampai ke TikTok: ' + seen.join(', '));
   });
+  await ok('laporan diagnostik: butuh token, hanya angka (tanpa kode/ID pembeli), dan rekonsiliasi per hari tersedia', async () => {
+    const lap = async (hdr = {}) => { const r = await fetch(on.base + '/api/diag/laporan', { method: 'POST', headers: { 'content-type': 'application/json', ...hdr }, body: '{}' }); const raw = await r.text(); let j = null; try { j = JSON.parse(raw); } catch {} return { s: r.status, j, raw }; };
+    assert.equal((await lap()).s, 403); assert.equal((await lap({ 'x-diag-token': 'salah' })).s, 403);
+    const r = await lap({ 'x-diag-token': TOKEN }); assert.equal(r.s, 200, r.raw); assert.ok(r.j.ringkas && Array.isArray(r.j.rekonsiliasi) && r.j.rekonsiliasi.length >= 1 && r.j.cakupan14hari);
+    assert.ok(!/BUYER|buyer_hash|kode/i.test(r.raw), 'kode/ID pembeli tidak boleh ada di laporan diagnostik'); assert.equal((await fetch(off.base + '/api/diag/laporan', { method: 'POST', headers: { 'x-diag-token': TOKEN } })).status, 401, 'tanpa DIAG_TOKEN rute tidak ada');
+  });
   await ok('token pemeriksaan, token toko, dan app secret tidak bocor ke log server', async () => {
     assert.ok(!on.log.includes('AT-PALSU') && !on.log.includes(SECRET) && !on.log.includes(TOKEN), 'rahasia bocor ke log');
   });

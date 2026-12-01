@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import { cfg } from '../env.js';
 import { getJson, sleep } from './http.js';
-import { toDay } from '../dates.js';
+import { toDay, addDays } from '../dates.js';
 
 const API = process.env.TIKTOK_API_BASE || 'https://open-api.tiktokglobalshop.com';     // (variabel ini hanya untuk tes otomatis)
 const AUTH = process.env.TIKTOK_AUTH_BASE || 'https://auth.tiktok-shops.com';
@@ -81,7 +81,9 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
       // CEK: pada versi 202309 tiap unit barang biasanya muncul sebagai satu baris line_items
       for (const li of o.line_items || []) {
         const sku = li.seller_sku || li.sku_id || String(li.product_id);
-        const it = items.get(sku) || { sku, name: li.product_name, qty: 0, price: Number(li.sale_price || li.original_price || 0) };
+        // "Judul etalase · Varian yang dipesan" (format yang dikenali tampilan produk); varian bawaan tanpa makna tidak ditambahkan
+        const vname = li.sku_name && li.sku_name !== li.product_name && !/^(default|-|tanpa varian)$/i.test(String(li.sku_name).trim()) ? ` · ${li.sku_name}` : '';
+        const it = items.get(sku) || { sku, name: `${li.product_name || sku}${vname}`, qty: 0, price: Number(li.sale_price || li.original_price || 0), list_price: Number(li.original_price) || null };
         it.qty += Number(li.quantity || 1); items.set(sku, it);
       }
       const pay = o.payment || {};
@@ -89,6 +91,10 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
         order_no: String(o.id), day: toDay(new Date(o.create_time * 1000)), status: STATUS[o.status] || 'proses',
         ordered_at: o.create_time ? new Date(Number(o.create_time) * 1000).toISOString() : null,
         gross: Number(pay.sub_total ?? pay.total_amount ?? 0), settled: null, settled_day: null, items: [...items.values()],
+        // Rincian untuk halaman Pesanan (terverifikasi di toko nyata lewat diagnostik): status asli, pembatal & alasan, COD, sampel, pembeli (di-hash di sync.js), harga coret
+        pstatus: o.status || null, cancel_reason: o.cancel_reason || (o.line_items || []).map(l => l.cancel_reason).find(Boolean) || null, cancel_by: o.cancellation_initiator || null,
+        is_cod: o.is_cod ? 1 : 0, pay_method: o.is_cod ? 'COD (Bayar di tempat)' : (o.payment_method_name || null), is_sample: o.is_sample_order ? 1 : 0,
+        buyer: o.user_id ? String(o.user_id) : null, list_value: Number(pay.original_total_product_price) || null,
       });
     }
     pageToken = d.next_page_token || '';
@@ -97,31 +103,50 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
   out.stats = { pages, total };
   if (ordersOnly) return out;   // penyegaran cepat (realtime): tanpa pencairan & produk
 
-  // 2) Pencairan (statement). CEK: nama field & endpoint transaksi per statement
+  // 2) Pencairan: statement -> transaksi per pesanan, dengan rincian potongan (kolom bernama dari respons nyata /finance/202309/statements/{id}/statement_transactions).
+  //    settlement_amount = revenue_amount + fee_amount; fee_amount (negatif) sudah termasuk ongkir bersih & pajak. Rincian: komisi platform, komisi afiliasi, pajak, ongkir bersih;
+  //    sisanya (komisi dinamis, biaya layanan & program) dihitung sebagai selisih supaya total tetap persis cocok.
   try {
-    const byOrder = new Map(out.orders.map(o => [o.order_no, o]));
-    const st = await call(t, ctx, 'GET', '/finance/202309/statements', { page_size: 100, sort_field: 'statement_time', statement_time_ge: t0, statement_time_lt: t1 });
-    for (const s of st.statements || []) {
-      const sday = toDay(new Date(Number(s.statement_time) * 1000));
-      const tr = await call(t, ctx, 'GET', `/finance/202309/statements/${s.id}/statement_transactions`, { page_size: 100, sort_field: 'order_create_time' });
-      for (const x of tr.statement_transactions || []) {
-        const o = byOrder.get(String(x.order_id));
-        if (o) { o.settled = Number(x.settlement_amount); o.settled_day = sday; o.status = 'selesai'; }
+    const byOrder = new Map(out.orders.map(o => [o.order_no, o])), N = v => Number(v) || 0, r2 = v => Math.round(v * 100) / 100;
+    let stTok = '', sg = 0;
+    do {
+      const st = await call(t, ctx, 'GET', '/finance/202309/statements', { page_size: 100, sort_field: 'statement_time', statement_time_ge: t0, statement_time_lt: t1, ...(stTok ? { page_token: stTok } : {}) });
+      for (const s of st.statements || []) {
+        const sday = toDay(new Date(Number(s.statement_time) * 1000));
+        let trTok = '', tg = 0;
+        do {
+          const tr = await call(t, ctx, 'GET', `/finance/202309/statements/${s.id}/statement_transactions`, { page_size: 100, sort_field: 'order_create_time', ...(trTok ? { page_token: trTok } : {}) });
+          for (const x of tr.statement_transactions || []) {
+            const o = byOrder.get(String(x.order_id));
+            if (!o || (x.type && x.type !== 'ORDER')) continue;
+            o.settled = N(x.settlement_amount); o.settled_day = sday; o.status = 'selesai';
+            const total = -N(x.fee_amount), kp = -N(x.platform_commission_amount),
+              ka = -(N(x.affiliate_commission_amount) + N(x.affiliate_partner_commission_amount) + N(x.affiliate_ads_commission_amount)),
+              pajak = -(N(x.isr_income_tax_amount) + N(x.pit_amount) + N(x.iva_vat_amount) + N(x.sales_tax_amount)), ongkir = -N(x.shipping_cost_amount);
+            o.fee_total = r2(total);
+            o.fee_json = JSON.stringify({ komisi_platform: r2(kp), komisi_afiliasi: r2(ka), pajak: r2(pajak), ongkir: r2(ongkir), layanan_lain: r2(total - kp - ka - pajak - ongkir) });
+          }
+          trTok = tr.next_page_token || ''; await sleep(150);
+        } while (trTok && ++tg < 100);
       }
-      await sleep(150);
-    }
+      stTok = st.next_page_token || '';
+    } while (stTok && ++sg < 50);
   } catch (e) { out.warning = 'Data pencairan TikTok belum bisa dibaca: ' + e.message; }
 
-  // 3) Produk & stok
+  // 3) Produk & stok, dengan nama varian dari detail produk ("Judul etalase · Varian") agar modal (HPP) diisi per judul + varian
   try {
-    let tok = '';
+    let tok = '', pg = 0;
     do {
       const d = await call(t, ctx, 'POST', '/product/202309/products/search', { page_size: 100, ...(tok ? { page_token: tok } : {}) }, { status: 'ACTIVATE' });
-      for (const p of d.products || []) for (const s of p.skus || []) {
-        out.products.push({ sku: s.seller_sku || s.id, name: p.title, stock: (s.inventory || []).reduce((a, i) => a + Number(i.quantity || 0), 0) });
+      for (const p of d.products || []) {
+        const labels = await variantLabels(t, ctx, p.id).catch(() => new Map());
+        for (const s of p.skus || []) {
+          const v = labels.get(String(s.id));
+          out.products.push({ sku: s.seller_sku || s.id, name: v ? `${p.title} · ${v}` : p.title, stock: (s.inventory || []).reduce((a, i) => a + Number(i.quantity || 0), 0) });
+        }
       }
       tok = d.next_page_token || '';
-    } while (tok);
+    } while (tok && ++pg < 20);
   } catch (e) { out.warning = (out.warning ? out.warning + ' | ' : '') + 'Produk/stok: ' + e.message; }
 
   // 4) Iklan TikTok memakai API terpisah (GMV Max / Marketing API) dengan izin sendiri -> isi lewat menu Iklan.
@@ -241,3 +266,29 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
 
 // Pembaca mentah untuk diagnostik pengembang (lib/diag.js). Pembatasan path/metode ada di diag.js; di sini hanya menandatangani dan memanggil.
 export const rawRead = (t, shop, method, path, query = {}, body) => call(t, { cipher: shop.extra.cipher }, method, path, query, body);
+
+// Nama varian per SKU dari detail produk: sales_attributes[].value_name digabung " / ". Produk tanpa varian -> peta kosong.
+async function variantLabels(t, ctx, productId) {
+  const d = await call(t, ctx, 'GET', `/product/202309/products/${productId}`);
+  const m = new Map();
+  for (const s of d.skus || []) { const v = (s.sales_attributes || []).map(a => a.value_name).filter(Boolean).join(' / '); if (v) m.set(String(s.id), v); }
+  await sleep(100);
+  return m;
+}
+
+// Analitik harian toko (terverifikasi di toko nyata: GET /analytics/202405/shop/performance, granularity=1D). Mengembalikan satu baris per hari.
+// pengunjung = avg_product_page_visitors; CTR = page_views / impressions (dihitung di laporan). Jendela 30 hari per panggilan agar aman.
+export async function fetchShopDaily(t, shop, fromDay, toDay_) {
+  const ctx = { cipher: shop.extra.cipher }, rows = [], N = v => Number(v) || 0, G = o => Number(o && o.amount) || 0, B = (arr, type) => Number((arr || []).find(z => z.type === type)?.amount) || 0;
+  for (let a = fromDay; a <= toDay_; a = addDays(a, 30)) {
+    const b = addDays(a, 30) < addDays(toDay_, 1) ? addDays(a, 30) : addDays(toDay_, 1);
+    const d = await call(t, ctx, 'GET', '/analytics/202405/shop/performance', { start_date_ge: a, end_date_lt: b, granularity: '1D', with_comparison: 'false', currency: 'LOCAL' });
+    for (const iv of (d.performance && d.performance.intervals) || []) {
+      rows.push({ day: iv.start_date, gmv: G(iv.gmv), orders: N(iv.orders), sku_orders: N(iv.sku_orders), units: N(iv.units_sold), buyers: N(iv.buyers), visitors: N(iv.avg_product_page_visitors),
+        impressions: N(iv.product_impressions), page_views: N(iv.product_page_views), refunds: G(iv.refunds), cancel_returns: N(iv.cancellations_and_returns),
+        gmv_live: B(iv.gmv_breakdowns, 'LIVE'), gmv_video: B(iv.gmv_breakdowns, 'VIDEO'), gmv_card: B(iv.gmv_breakdowns, 'PRODUCT_CARD') });
+    }
+    await sleep(150);
+  }
+  return rows;
+}

@@ -90,3 +90,31 @@ export async function runDiag(spec) {
   }
   return { ok: true, toko: shop.name, steps: out };
 }
+
+// Laporan diagnostik (hanya angka, tanpa nama/kode pembeli): ringkasan halaman Pesanan untuk satu hari + rekonsiliasi per hari antara omzet di database
+// dan GMV dari analitik TikTok (shop_daily). Dipakai untuk membuktikan angka di data nyata tanpa perlu login.
+import { db } from './db.js';
+import { pesananReport } from './pesanan.js';
+import { shopIds, inList } from './analytics.js';
+export async function runLaporan(spec) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(spec.day || '') ? spec.day : today(), f = { platform: 'all', shop: 0 }, ids = await shopIds(f), L = inList(ids);
+  const r = await pesananReport(f, day), from = addDays(day, -13);
+  const ours = await db.all(`SELECT day, COUNT(*)::int AS n_semua,
+      COUNT(*) FILTER (WHERE COALESCE(pstatus, CASE WHEN status='batal' THEN 'CANCELLED' ELSE 'X' END) NOT IN ('CANCELLED','UNPAID') AND COALESCE(is_sample,0)=0)::int AS n_jual,
+      COALESCE(SUM(gross) FILTER (WHERE COALESCE(pstatus, CASE WHEN status='batal' THEN 'CANCELLED' ELSE 'X' END) NOT IN ('CANCELLED','UNPAID') AND COALESCE(is_sample,0)=0),0) AS omzet_jual,
+      COALESCE(SUM(gross) FILTER (WHERE COALESCE(pstatus,'X') <> 'UNPAID' AND COALESCE(is_sample,0)=0),0) AS omzet_termasuk_batal
+    FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`, [from, day]);
+  const tk = await db.all(`SELECT day, SUM(gmv) AS gmv, SUM(orders)::int AS orders, SUM(sku_orders)::int AS sku_orders, SUM(visitors)::int AS visitors, SUM(impressions)::int AS impressions, SUM(page_views)::int AS page_views FROM shop_daily WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`, [from, day]);
+  const tkBy = new Map(tk.map(x => [x.day, x]));
+  const cov = await db.get(`SELECT COUNT(*)::int AS n, COUNT(*) FILTER (WHERE pstatus IS NOT NULL)::int AS n_pstatus, COUNT(*) FILTER (WHERE fee_total IS NOT NULL)::int AS n_cair, COUNT(*) FILTER (WHERE buyer_hash IS NOT NULL)::int AS n_pembeli, COUNT(*) FILTER (WHERE creator_id IS NOT NULL)::int AS n_kreator FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, [from, day]);
+  return {
+    ok: true, day, ringkas: r.ringkas, rate: r.rate, batal: r.batal, sumber: r.sumber,
+    pembeli: { baru: r.pembeli.baru, repeat: r.pembeli.repeat, total90: r.pembeli.total90, repeat90: r.pembeli.repeat90, tingkatRepeat90: r.pembeli.tingkatRepeat90 },
+    produkTop: r.produk.slice(0, 8).map(p => ({ nama: p.nama, u7: p.u7, p7: p.p7, label: p.label, modalKosong: p.modalKosong })),
+    contoh: r.pesanan.slice(0, 6).map(o => ({ kategori: o.kategori, pstatus: o.pstatus, harga: o.harga, biaya: o.biaya, aktual: o.biayaAktual, modal: o.modal, untung: o.untung, estimasi: o.estimasi, sumber: o.sumber.tipe, cod: o.cod })),
+    cakupan14hari: cov,
+    rekonsiliasi: ours.map(o => ({ day: o.day, appPesananSemua: o.n_semua, appPesananJual: o.n_jual, appOmzetJual: Math.round(o.omzet_jual), appOmzetTermasukBatal: Math.round(o.omzet_termasuk_batal),
+      tiktokGmv: tkBy.has(o.day) ? Math.round(tkBy.get(o.day).gmv) : null, tiktokPesanan: tkBy.has(o.day) ? tkBy.get(o.day).orders : null, tiktokSkuPesanan: tkBy.has(o.day) ? tkBy.get(o.day).sku_orders : null,
+      pengunjung: tkBy.has(o.day) ? tkBy.get(o.day).visitors : null, tayangan: tkBy.has(o.day) ? tkBy.get(o.day).impressions : null, lihatHalaman: tkBy.has(o.day) ? tkBy.get(o.day).page_views : null })),
+  };
+}

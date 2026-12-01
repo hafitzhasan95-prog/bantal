@@ -15,7 +15,8 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan } from './diag.js';
+import { pesananReport } from './pesanan.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
 // Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
@@ -98,7 +99,7 @@ function routePerm(m, p) {
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
-  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live)$/.test(p)) return ['keuangan:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
 }
 
@@ -134,6 +135,10 @@ async function api(req, res, url) {
   if (p === '/api/diag/tiktok' && diagEnabled()) {
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runDiag(spec));
+  }
+  if (p === '/api/diag/laporan' && diagEnabled()) {   // angka saja (tanpa nama/kode pembeli): ringkasan Pesanan + rekonsiliasi dengan analitik TikTok
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runLaporan(spec));
   }
   if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
     let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}
@@ -176,6 +181,11 @@ async function api(req, res, url) {
     const rep = await liveReport(f);
     // Cadangan bila webhook belum aktif: halaman yang terbuka ikut memicu penyegaran (dibatasi kunci di database); hasilnya terlihat di pemanggilan berikutnya.
     if (Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());
+    return send(res, 200, rep);
+  }
+  if (p === '/api/pesanan') {   // halaman Pesanan harian; untuk hari ini ikut memicu penyegaran cadangan seperti /api/live
+    const rep = await pesananReport(f, q.day);
+    if (rep.hariIni && Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());
     return send(res, 200, rep);
   }
   if (p === '/api/home') { const s = await summary(f); const [advice, top] = await Promise.all([buildAdvice(f, s), productReport(f)]); return send(res, 200, { ...s, advice, topProducts: top.rows.slice(0, 5) }); }

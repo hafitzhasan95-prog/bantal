@@ -1,4 +1,5 @@
-import { db, tx, insertMany, chunks, encrypt, decrypt, acquireLock, releaseLock, analyzeTables, setSetting, getSetting } from './db.js';
+import crypto from 'node:crypto';
+import { db, tx, insertMany, chunks, encrypt, decrypt, acquireLock, releaseLock, analyzeTables, setSetting, getSetting, buyerKey } from './db.js';
 import { today, addDays } from './dates.js';
 import { logEvent } from './connlog.js';
 import * as tiktok from './connectors/tiktok.js';
@@ -17,16 +18,24 @@ export async function saveShop({ platform, externalId, name, tokensObj, extra })
 
 const lastBy = (arr, key) => [...new Map(arr.map(x => [key(x), x])).values()];   // baris duplikat dalam satu perintah ON CONFLICT ditolak Postgres; ambil yang terakhir
 
+// Pembeli disamarkan dengan HMAC satu arah (kunci dari APP_SECRET), sama seperti impor Shopee: ID pembeli asli tidak pernah disimpan.
+const hashBuyer = v => (v ? crypto.createHmac('sha256', buyerKey()).update(String(v).trim().toLowerCase()).digest('hex').slice(0, 16) : null);
+
 async function persist(shopId, data) {
   await tx(async t => {
     const orders = lastBy(data.orders, o => o.order_no);
-    const got = await insertMany(t, 'orders', ['shop_id', 'order_no', 'day', 'ordered_at', 'status', 'gross', 'settled', 'settled_day'],
-      orders.map(o => ({ shop_id: shopId, order_no: o.order_no, day: o.day, ordered_at: o.ordered_at ?? null, status: o.status, gross: o.gross, settled: o.settled, settled_day: o.settled_day })),
-      { conflict: 'ON CONFLICT(shop_id,order_no) DO UPDATE SET status=excluded.status, gross=excluded.gross, settled=COALESCE(excluded.settled, orders.settled), settled_day=COALESCE(excluded.settled_day, orders.settled_day), ordered_at=COALESCE(excluded.ordered_at, orders.ordered_at)', returning: 'id, order_no' });
+    const got = await insertMany(t, 'orders', ['shop_id', 'order_no', 'day', 'ordered_at', 'status', 'gross', 'settled', 'settled_day', 'pstatus', 'cancel_reason', 'cancel_by', 'is_cod', 'pay_method', 'is_sample', 'buyer_hash', 'list_value', 'fee_total', 'fee_json'],
+      orders.map(o => ({ shop_id: shopId, order_no: o.order_no, day: o.day, ordered_at: o.ordered_at ?? null, status: o.status, gross: o.gross, settled: o.settled, settled_day: o.settled_day,
+        pstatus: o.pstatus ?? null, cancel_reason: o.cancel_reason ?? null, cancel_by: o.cancel_by ?? null, is_cod: o.is_cod ?? null, pay_method: o.pay_method ?? null, is_sample: o.is_sample ?? 0,
+        buyer_hash: hashBuyer(o.buyer), list_value: o.list_value ?? null, fee_total: o.fee_total ?? null, fee_json: o.fee_json ?? null })),
+      { conflict: 'ON CONFLICT(shop_id,order_no) DO UPDATE SET status=excluded.status, gross=excluded.gross, settled=COALESCE(excluded.settled, orders.settled), settled_day=COALESCE(excluded.settled_day, orders.settled_day), ordered_at=COALESCE(excluded.ordered_at, orders.ordered_at), '
+        + 'pstatus=COALESCE(excluded.pstatus, orders.pstatus), cancel_reason=COALESCE(excluded.cancel_reason, orders.cancel_reason), cancel_by=COALESCE(excluded.cancel_by, orders.cancel_by), is_cod=COALESCE(excluded.is_cod, orders.is_cod), '
+        + 'pay_method=COALESCE(excluded.pay_method, orders.pay_method), is_sample=COALESCE(excluded.is_sample, orders.is_sample), buyer_hash=COALESCE(excluded.buyer_hash, orders.buyer_hash), list_value=COALESCE(excluded.list_value, orders.list_value), '
+        + 'fee_total=COALESCE(excluded.fee_total, orders.fee_total), fee_json=COALESCE(excluded.fee_json, orders.fee_json)', returning: 'id, order_no' });
     const id = new Map(got.map(g => [g.order_no, g.id]));
     for (const part of chunks([...id.values()], 5000)) await t.run('DELETE FROM order_items WHERE order_id = ANY(?::int[])', [part]);
-    const items = orders.flatMap(o => o.items.map(i => ({ order_id: id.get(o.order_no), sku: i.sku, name: i.name, qty: i.qty, price: i.price })));
-    await insertMany(t, 'order_items', ['order_id', 'sku', 'name', 'qty', 'price'], items);
+    const items = orders.flatMap(o => o.items.map(i => ({ order_id: id.get(o.order_no), sku: i.sku, name: i.name, qty: i.qty, price: i.price, list_price: i.list_price ?? null })));
+    await insertMany(t, 'order_items', ['order_id', 'sku', 'name', 'qty', 'price', 'list_price'], items);
     await insertMany(t, 'products', ['shop_id', 'sku', 'name', 'stock'], lastBy(items, i => i.sku).map(i => ({ shop_id: shopId, sku: i.sku, name: i.name || i.sku, stock: null })), { conflict: 'ON CONFLICT(shop_id,sku) DO NOTHING' });
     await insertMany(t, 'products', ['shop_id', 'sku', 'name', 'stock'], lastBy(data.products, p => p.sku).map(p => ({ shop_id: shopId, sku: p.sku, name: p.name || p.sku, stock: p.stock })),
       { conflict: 'ON CONFLICT(shop_id,sku) DO UPDATE SET stock=excluded.stock, name=excluded.name' });
@@ -89,6 +98,25 @@ async function syncAffiliate(shop, t) {
   }
 }
 
+// ---------- Analitik harian toko (pengunjung, tayangan, GMV) ----------
+// Sinkron pertama menarik 120 hari, berikutnya 14 hari terakhir (angka hari-hari terbaru bisa direvisi platform). Kegagalan (mis. izin Analytics belum diberikan) hanya dicatat.
+async function syncShopDaily(shop, t) {
+  const doneKey = 'daily_done_' + shop.id;
+  try {
+    const backfill = !(await getSetting(doneKey)), to = today(), from = addDays(to, backfill ? -120 : -14);
+    const rows = await tiktok.fetchShopDaily(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, from, to);
+    await insertMany(db, 'shop_daily', ['shop_id', 'day', 'gmv', 'orders', 'sku_orders', 'units', 'buyers', 'visitors', 'impressions', 'page_views', 'refunds', 'cancel_returns', 'gmv_live', 'gmv_video', 'gmv_card'],
+      lastBy(rows.filter(r => r.day), r => r.day).map(r => ({ shop_id: shop.id, ...r })),
+      { conflict: 'ON CONFLICT(shop_id,day) DO UPDATE SET gmv=excluded.gmv, orders=excluded.orders, sku_orders=excluded.sku_orders, units=excluded.units, buyers=excluded.buyers, visitors=excluded.visitors, impressions=excluded.impressions, page_views=excluded.page_views, refunds=excluded.refunds, cancel_returns=excluded.cancel_returns, gmv_live=excluded.gmv_live, gmv_video=excluded.gmv_video, gmv_card=excluded.gmv_card' });
+    await setSetting(doneKey, new Date().toISOString());
+    console.log(`[tiktok] analitik toko ${shop.name}: ${rows.length} hari${backfill ? ' (riwayat penuh)' : ''}`);
+    return { ok: true, hari: rows.length };
+  } catch (e) {
+    await logEvent('tiktok', 'analitik toko ' + shop.name, false, e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
 export async function syncShop(shop) {
   if (shop.demo) return { ok: true, skipped: 'demo' };
   const c = conn[shop.platform];
@@ -101,7 +129,8 @@ export async function syncShop(shop) {
     await db.run('UPDATE shops SET last_sync=?, last_error=? WHERE id=?', [new Date().toISOString(), data.warning || null, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk` + (data.warning ? ' | catatan: ' + data.warning : ''));
     const afiliasi = shop.platform === 'tiktok' ? await syncAffiliate(shop, t) : undefined;   // tidak pernah melempar galat
-    return { ok: true, orders: data.orders.length, warning: data.warning, afiliasi };
+    const analitik = shop.platform === 'tiktok' ? await syncShopDaily(shop, t) : undefined;   // idem
+    return { ok: true, orders: data.orders.length, warning: data.warning, afiliasi, analitik };
   } catch (e) {
     await db.run('UPDATE shops SET last_error=? WHERE id=?', [e.message, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, false, e.message);

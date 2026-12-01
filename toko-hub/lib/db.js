@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
@@ -172,6 +172,22 @@ CREATE INDEX IF NOT EXISTS ix_orders_shop_settled ON orders(shop_id, settled_day
 CREATE INDEX IF NOT EXISTS ix_orders_creator ON orders(creator_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ordered_at TEXT;   -- waktu pesanan dibuat (ISO UTC); dipakai tampilan realtime. NULL untuk data lama/impor file
 CREATE INDEX IF NOT EXISTS ix_orders_ordered_at ON orders(ordered_at);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pstatus TEXT;       -- status asli dari platform (mis. AWAITING_SHIPMENT, IN_TRANSIT, CANCELLED)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_by TEXT;     -- yang membatalkan: BUYER | SELLER | SYSTEM
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_cod INTEGER;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_sample INTEGER DEFAULT 0;   -- pesanan sampel (bukan penjualan)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS fee_total DOUBLE PRECISION;   -- total potongan marketplace (angka positif, termasuk ongkir bersih & pajak); NULL = belum cair
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS fee_json TEXT;                -- rincian potongan (positif): komisi_platform, komisi_afiliasi, layanan_lain, pajak, ongkir
+CREATE INDEX IF NOT EXISTS ix_orders_buyer ON orders(buyer_hash);
+CREATE TABLE IF NOT EXISTS shop_daily(     -- metrik harian toko dari analitik marketplace (pengunjung, tayangan, GMV, ...)
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  gmv DOUBLE PRECISION DEFAULT 0, orders INTEGER DEFAULT 0, sku_orders INTEGER DEFAULT 0, units INTEGER DEFAULT 0, buyers INTEGER DEFAULT 0,
+  visitors INTEGER DEFAULT 0, impressions INTEGER DEFAULT 0, page_views INTEGER DEFAULT 0,
+  refunds DOUBLE PRECISION DEFAULT 0, cancel_returns INTEGER DEFAULT 0,
+  gmv_live DOUBLE PRECISION DEFAULT 0, gmv_video DOUBLE PRECISION DEFAULT 0, gmv_card DOUBLE PRECISION DEFAULT 0,
+  PRIMARY KEY(shop_id, day)
+);
 CREATE TABLE IF NOT EXISTS order_items(
   id SERIAL PRIMARY KEY,
   order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
