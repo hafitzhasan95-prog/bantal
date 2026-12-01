@@ -15,7 +15,7 @@ export async function pageKreator() {
   [cr, samples] = await Promise.all([api('/api/creators' + qs()), api('/api/samples')]);
   const t = cr.totals, waiting = samples.filter(s => ['dikirim', 'diterima'].includes(s.status)).length, edit = can('kreator:ubah');
   return head('Kreator & KOL', 'users', 'Catat siapa yang diberi sampel, siapa yang sudah posting, dan siapa yang benar-benar menghasilkan penjualan.',
-    edit ? `<button class="btn" data-act="aff-import">${ic('download', 16)} Impor afiliasi</button><button class="btn" data-act="sample-new">${ic('gift', 16)} Catat sampel</button><button class="btn primary" data-act="cr-new">${ic('plus', 16)} Tambah kreator</button>` : '') + sumberNote('kreator') + `
+    edit ? `<button class="btn" data-act="prof-import">${ic('download', 16)} Impor profil</button><button class="btn" data-act="aff-import">${ic('download', 16)} Impor afiliasi</button><button class="btn" data-act="sample-new">${ic('gift', 16)} Catat sampel</button><button class="btn primary" data-act="cr-new">${ic('plus', 16)} Tambah kreator</button>` : '') + sumberNote('kreator') + `
   <div class="grid g4">
     ${kpi('Kreator aktif', `${t.aktif} / ${t.kreator}`, 'sudah posting atau jualan', null, { icon: 'users' })}
     ${kpi('Sampel belum posting', num(waiting), 'perlu diingatkan', null, { icon: 'clock' })}
@@ -72,6 +72,11 @@ async function sampleModal() {
   <div class="form2"><label class="f">Ongkir kirim (Rp)<input name="ship_cost" inputmode="numeric" placeholder="0"></label><label class="f">Kampanye<select name="campaign_id"><option value="">— tanpa kampanye —</option>${(window.__camps || []).map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></label></div>
   <p class="mut small" style="margin:0">Modal sampel dihitung otomatis dari modal (HPP) produk × jumlah; ongkir ditambahkan ke biaya kreator.</p><div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div></form>`);
 }
+function profileModal() {
+  openModal(`<h2>Impor profil kreator</h2><p class="mut small">Untuk mengisi pengikut, jenis, bidang, kontak, dan tarif sekaligus (mis. dari spreadsheet daftar KOL). Baris pertama = judul kolom. Kolom yang dikenali: <code>akun</code>, <code>nama</code>, <code>pengikut</code>, <code>jenis</code> (kol / afiliasi / ugc), <code>bidang</code>, <code>whatsapp</code>, <code>tarif</code>, <code>alamat</code>, <code>profil</code>. Kreator yang sudah ada diperbarui (hanya kolom yang terisi); yang belum ada ditambahkan sebagai calon.</p>
+  <form id="profForm"><label class="f">Pilih file CSV<input type="file" id="profFile" accept=".csv,.txt,.tsv"></label><label class="f">Atau tempel isi tabel<textarea name="text" id="profText" placeholder="akun;pengikut;jenis;bidang;whatsapp;tarif&#10;@dinda.rahma;45000;kol;otomotif;0812-0000-1111;300000" style="min-height:120px;font-family:inherit"></textarea></label>
+  <div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Impor</button></div></form>`);
+}
 function affiliateModal() {
   openModal(`<h2>Impor data afiliasi</h2><p class="mut small">Agar penjualan tercatat ke kreator yang benar. Ekspor dari Affiliate Center lalu tempel di sini. Kolom yang dikenali: <code>no_pesanan</code>, <code>kreator</code>, <code>komisi</code>.</p>
   <form id="affForm"><label class="f">Pilih file<input type="file" id="affFile" accept=".csv,.txt,.tsv"></label><label class="f">Atau tempel isi tabel<textarea name="text" id="affText" placeholder="no_pesanan;kreator;komisi&#10;TT100123;@dinda.rahma;18500"></textarea></label><div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Impor</button></div></form>`);
@@ -83,6 +88,7 @@ document.addEventListener('click', async e => {
     if (t.dataset.act === 'cr-new') return creatorForm();
     if (t.dataset.act === 'sample-new') return sampleModal();
     if (t.dataset.act === 'aff-import') return affiliateModal();
+    if (t.dataset.act === 'prof-import') return profileModal();
     if (t.dataset.delsample) { if (confirm('Hapus catatan sampel ini?')) { await api('/api/samples/' + t.dataset.delsample, { method: 'DELETE' }); toast('Dihapus'); S.refresh(); } return; }
     if (t.dataset.editcr) { closeModal(); return creatorForm(window.__editCr); }
     if (t.dataset.delcr !== undefined) { const id = $('#crForm').dataset.id; if (confirm('Hapus kreator ini beserta catatan sampelnya?')) { await api('/api/creators/' + id, { method: 'DELETE' }); closeModal(); toast('Dihapus'); S.refresh(); } return; }
@@ -97,16 +103,18 @@ document.addEventListener('change', async e => {
     if (t.dataset.crstatus) { await api('/api/creators/' + t.dataset.crstatus, { method: 'PUT', body: { status: t.value } }); toast('Status diperbarui'); }
     if (t.dataset.sample) { await api('/api/samples/' + t.dataset.sample, { method: 'PUT', body: { status: t.value } }); toast('Status sampel diperbarui'); }
     if (t.dataset.url) { await api('/api/samples/' + t.dataset.url, { method: 'PUT', body: { post_url: t.value } }); toast('Link disimpan'); }
+    if (t.id === 'profFile') { const txt = await t.files[0]?.text(); if (txt != null) $('#profText').value = txt; }
     if (t.id === 'affFile') { const txt = await t.files[0]?.text(); if (txt != null) $('#affText').value = txt; }
   } catch (er) { fail(er); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'kq') { kst.q = e.target.value; const pos = e.target.selectionStart; kreatorBody(); const el = $('#kq'); el.focus(); el.setSelectionRange(pos, pos); } });
 document.addEventListener('submit', async e => {
   const f = e.target, data = Object.fromEntries(new FormData(f));
-  if (!['crForm', 'smForm', 'affForm'].includes(f.id)) return; e.preventDefault();
+  if (!['crForm', 'smForm', 'affForm', 'profForm'].includes(f.id)) return; e.preventDefault();
   try {
     if (f.id === 'crForm') { const id = f.dataset.id; await api(id ? '/api/creators/' + id : '/api/creators', { method: id ? 'PUT' : 'POST', body: data }); closeModal(); toast('Kreator tersimpan'); S.refresh(); }
     if (f.id === 'smForm') { data.product_name = $('#smSku')?.selectedOptions[0]?.dataset.name; await api('/api/samples', { method: 'POST', body: data }); closeModal(); toast('Sampel tercatat'); kst.tab = 'sampel'; S.refresh(); }
+    if (f.id === 'profForm') { const r = await api('/api/kreator/impor-profil', { method: 'POST', body: { text: data.text } }); closeModal(); toast(`${r.diperbarui} diperbarui, ${r.baru} baru${r.jenisTidakDikenal ? `, ${r.jenisTidakDikenal} jenis tidak dikenal` : ''}`); S.refresh(); }
     if (f.id === 'affForm') { const r = await api('/api/import/affiliate', { method: 'POST', body: { text: data.text } }); closeModal(); toast(`${r.terhubung} pesanan dihubungkan ke kreator${r.kreatorBaru ? `, ${r.kreatorBaru} kreator baru` : ''}`); S.refresh(); }
   } catch (er) { fail(er); }
 });

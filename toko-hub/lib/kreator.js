@@ -5,7 +5,7 @@ import { db, getSetting, setSetting } from './db.js';
 import { shopIds, inList } from './analytics.js';
 import { economics, feeRates } from './pesanan.js';
 import { today, addDays, daysBetween } from './dates.js';
-import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward } from './kreator-tools.js';
+import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward, rekomendasi, statVideo } from './kreator-tools.js';
 
 const R = v => (v == null || !Number.isFinite(v) ? null : Math.round(v));
 const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
@@ -182,11 +182,17 @@ export function periodeOf(type, anchor) {
 }
 async function ringkasPeriode(f, from, to, money) {
   const ids = await shopIds(f), L = inList(ids);
-  const [rows, newC, smp, posts] = await Promise.all([ordersWithEcon(L, from, to), db.get('SELECT COUNT(*)::int AS n FROM creators WHERE created_at BETWEEN ? AND ?', [from, to]),
+  const [rows, smp, posts, dataStart] = await Promise.all([ordersWithEcon(L, from, to),
     db.get(`SELECT COUNT(*)::int AS n, COALESCE(SUM(cost),0) AS cost, COALESCE(SUM(ship_cost),0) AS ship FROM samples WHERE sent_day BETWEEN ? AND ?`, [from, to]),
-    db.get('SELECT COUNT(*)::int AS n FROM posts WHERE COALESCE(posted_day, created_at) BETWEEN ? AND ?', [from, to])]);
+    db.get('SELECT COUNT(*)::int AS n FROM posts WHERE COALESCE(posted_day, created_at) BETWEEN ? AND ?', [from, to]), db.get(`SELECT MIN(day) AS d FROM orders WHERE shop_id IN ${L}`)]);
+  // Kreator baru: yang dicatat manual dihitung dari tanggal dibuat; yang dibuat otomatis dari TikTok dihitung dari hari pertama ia punya pesanan, dan hanya bila
+  // hari itu lebih dari 30 hari setelah data pesanan paling awal (sebelum itu tidak bisa dibedakan dari kreator lama).
+  const minNew = dataStart && dataStart.d ? addDays(dataStart.d, 30) : '9999-12-31';
+  const [manual, auto] = await Promise.all([db.get("SELECT COUNT(*)::int AS n FROM creators WHERE COALESCE(source,'manual') <> 'tiktok' AND created_at BETWEEN ? AND ?", [from, to]),
+    db.get(`SELECT COUNT(*)::int AS n FROM (SELECT creator_id, MIN(day) AS d FROM orders WHERE shop_id IN ${L} AND creator_id IS NOT NULL GROUP BY creator_id) f JOIN creators c ON c.id=f.creator_id
+      WHERE c.source='tiktok' AND f.d BETWEEN ? AND ? AND f.d > ?`, [from, to, minNew])]);
   const a = sumEc(rows), byC = new Map(); for (const r of rows) byC.set(r.o.creator_id, (byC.get(r.o.creator_id) || 0) + r.e.revenue);
-  const r = { omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), kreatorAktif: byC.size, videoAktif: new Set(rows.map(x => x.o.content_id).filter(Boolean)).size, kreatorBaru: newC.n, sampel: smp.n, sampelBiaya: R(smp.cost + smp.ship), posting: posts.n,
+  const r = { omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), kreatorAktif: byC.size, videoAktif: new Set(rows.map(x => x.o.content_id).filter(Boolean)).size, kreatorBaru: manual.n + auto.n, sampel: smp.n, sampelBiaya: R(smp.cost + smp.ship), posting: posts.n,
     untung: a.untungN ? R(a.untung) : null, tanpaModal: a.tanpaModal, estimasi: a.estimasi, margin: a.untungN && rows.length ? a.untung / rows.filter(x => x.e.untung != null).reduce((m, x) => m + x.e.revenue, 0) : null };
   if (!money) stripMoney(r, MONEY_KEYS);
   return { r, byC };
@@ -196,7 +202,7 @@ export async function laporanKreator(f, type, anchor, { money = true } = {}) {
   const P = periodeOf(type, anchor), [cur, prev, perf, perfPrev, vids, pipe] = await Promise.all([
     ringkasPeriode(f, P.from, P.end, money), ringkasPeriode(f, P.pFrom, P.pTo, money),
     performaKreator(f, P.from, P.end, { money }), performaKreator(f, P.pFrom, P.pTo, { money }),
-    laporanVideo(f, P.from, P.end, { money, limit: 100000 }), pipelineKreator(),
+    laporanVideo(f, P.from, P.end, { money, limit: 8 }), pipelineKreator(),
   ]);
   const prevBy = new Map(perfPrev.map(x => [x.id, x]));
   const top = [...perf].filter(x => x.omzet > 0).sort((a, b) => b.omzet - a.omzet).slice(0, 5).map(x => ({ id: x.id, name: x.name, handle: x.handle, omzet: x.omzet, pesanan: x.pesanan, komisi: x.komisi, untung: x.untung, video: x.video, sebelumnya: prevBy.get(x.id)?.omzet || 0 }));
@@ -204,7 +210,8 @@ export async function laporanKreator(f, type, anchor, { money = true } = {}) {
   const naik = gerak.filter(x => x.selisih > 0).sort((a, b) => b.selisih - a.selisih).slice(0, 3), turun = gerak.filter(x => x.selisih < 0).sort((a, b) => a.selisih - b.selisih).slice(0, 3);
   const kampanye = (await db.all(`SELECT id, name, start_day, end_day, status FROM campaigns WHERE COALESCE(start_day,'0') <= ? AND COALESCE(end_day,'9999') >= ? ORDER BY id DESC LIMIT 10`, [P.end, P.from]));
   const rule = await getRewardRule();
-  const reko = rekomendasi({ perf, perfPrev, vids: vids.rows, pipe, cur: cur.r, money, rule, P });
+  const ids = await shopIds(f), vs = await db.all(`SELECT ctr, gmv FROM videos WHERE shop_id IN ${inList(ids)} AND views >= 1000 AND ctr IS NOT NULL`);
+  const reko = rekomendasi({ perf, perfPrev, vstat: statVideo(vs), pipe, cur: cur.r, money, rule, P });
   const d = { omzet: frac(cur.r.omzet, prev.r.omzet), pesanan: frac(cur.r.pesanan, prev.r.pesanan), komisi: frac(cur.r.komisi, prev.r.komisi), kreatorAktif: frac(cur.r.kreatorAktif, prev.r.kreatorAktif) };
   return { periode: P, sekarang: cur.r, sebelumnya: prev.r, delta: d, top, naik, turun, videoTop: vids.rows.slice(0, 5), kampanye, pipeline: pipe, rekomendasi: reko,
     catatan: [...(P.berjalan ? [`Periode ini belum selesai (${P.hari} hari berjalan); pembanding memakai ${P.hari} hari pertama periode sebelumnya.`] : []), 'Angka penjualan dari pesanan afiliasi TikTok yang tersinkron.'] };
@@ -219,30 +226,6 @@ export async function pipelineKreator() {
   ]);
   const t = today();
   return { status: Object.fromEntries(cnt.map(r => [r.status, r.n])), sampelMenunggu: tunggu.map(s => ({ ...s, hari: daysBetween(s.sent_day, t) })), perluDihubungi: kontak.map(k => ({ ...k, hari: daysBetween(k.last_contact || k.created_at, t) })).filter(k => k.hari >= 7) };
-}
-
-// ---------- Rekomendasi berbasis aturan ----------
-// BUKAN AI: aturan tetap atas data toko sendiri. Tiap saran menyebut angka yang mendasarinya; ambang yang dipakai tertulis di teks.
-export function rekomendasi({ perf, perfPrev, vids, pipe, cur, money, rule, P }) {
-  const out = [], rp = v => 'Rp ' + Math.round(v).toLocaleString('id-ID'), add = (level, judul, detail) => out.push({ level, judul, detail });
-  const nama = a => a.slice(0, 3).map(x => x.name).join(', ') + (a.length > 3 ? ` +${a.length - 3}` : '');
-  const lama = pipe.sampelMenunggu.filter(s => s.hari > 14);
-  if (lama.length) add('warn', `${lama.length} sampel belum ada posting lebih dari 14 hari`, `${nama(lama.map(s => ({ name: s.name })))}. Ingatkan lewat WhatsApp (menu Broadcast), atau tandai "tidak posting" bila sudah menyerah.`);
-  const rugi = perf.filter(x => x.sampel >= 2 && x.omzet === 0);
-  if (rugi.length) add('warn', `${rugi.length} kreator menerima ≥2 sampel tanpa penjualan pada periode ini`, `${nama(rugi)}. Tahan kirim sampel baru sampai ada posting yang menghasilkan penjualan.`);
-  const dorman = perf.filter(x => x.omzet === 0 && (perfPrev.find(p => p.id === x.id)?.omzet || 0) > 0);
-  if (dorman.length) add('warn', `${dorman.length} kreator berhenti menjual dibanding periode sebelumnya`, `${nama(dorman)}. Pernah menghasilkan penjualan: layak dihubungi lagi.`);
-  const tot = perf.reduce((a, x) => a + x.omzet, 0), top = [...perf].sort((a, b) => b.omzet - a.omzet)[0];
-  if (top && perf.filter(x => x.omzet > 0).length >= 3 && tot > 0 && top.omzet / tot > 0.4) add('warn', 'Penjualan bergantung pada satu kreator', `${top.name} menyumbang ${Math.round(top.omzet / tot * 100)}% omzet kreator pada periode ini (ambang peringatan: di atas 40%). Cari kreator lain dengan produk yang sama.`);
-  const ctrs = vids.map(v => v.ctr).filter(x => x != null).sort((a, b) => a - b), q3 = ctrs.length >= 8 ? ctrs[Math.floor(0.75 * (ctrs.length - 1))] : null;
-  if (q3 != null) { const cand = vids.filter(v => v.ctr != null && v.ctr >= q3 && (v.tayangan || 0) >= 1000 && v.pesanan <= 1); if (cand.length) add('info', `${cand.length} video punya CTR tinggi tetapi hampir tanpa pesanan`, `CTR ada di kuartil teratas video toko (≥ ${(q3 * 100).toFixed(1).replace('.', ',')}%). Penonton tertarik tetapi tidak membeli: periksa harga, stok, dan halaman produk yang ditautkan.`); }
-  if (money && cur.tanpaModal > 0) add('info', `${cur.tanpaModal} pesanan kreator belum bisa dihitung untungnya`, 'Isi modal (HPP) produk di menu Toko supaya untung per kreator dan keputusan tarif akurat.');
-  if (money) { const m = cur.margin; if (m != null && m > 0) { const mahal = perf.filter(x => x.rate_card > 0 && x.video > 0 && x.omzet / x.video * m < x.rate_card); if (mahal.length) add('warn', `Tarif ${mahal.length} kreator belum tertutup rata-rata omzet per videonya`, `${nama(mahal)}. Dihitung: omzet per video × margin ${(m * 100).toFixed(1).replace('.', ',')}% lebih kecil dari tarif. Gunakan menu "Cek tarif" untuk rincian.`); } }
-  if (ruleKosong(rule)) add('info', 'Aturan reward bulanan belum diatur', 'Isi tingkat omzet dan bonus di tab Reward supaya perhitungan bulanan bisa jalan.');
-  if (pipe.perluDihubungi.length) add('info', `${pipe.perluDihubungi.length} calon kreator belum dihubungi ≥7 hari`, `${nama(pipe.perluDihubungi)}. Kirim pesan pembuka dari template Broadcast.`);
-  if (cur.pesanan === 0 && P) add('warn', 'Tidak ada penjualan dari kreator pada periode ini', 'Periksa sinkron afiliasi di menu Toko (Catatan koneksi) dan apakah ada kampanye yang berjalan.');
-  if (!out.length) add('ok', 'Tidak ada hal mendesak', 'Tidak ada aturan peringatan yang terpicu pada periode ini.');
-  return out;
 }
 
 // ---------- Cek tarif untuk kreator tertentu ----------

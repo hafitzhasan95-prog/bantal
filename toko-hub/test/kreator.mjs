@@ -212,7 +212,7 @@ try {
     const maxDay = (await q('SELECT MAX(day) AS d FROM orders'))[0].d, cur = (await get('/api/kreator/laporan?type=bulan&anchor=' + maxDay)).j, p = cur.periode;   // bulan dari pesanan terbaru: pasti ada penjualan
     const sql = (await q("SELECT COALESCE(SUM(gross),0)::float8 AS om, COUNT(*)::int AS n FROM orders WHERE creator_id IS NOT NULL AND day BETWEEN $1 AND $2 AND status!='batal'", [p.from, p.end]))[0];
     assert.equal(cur.sekarang.omzet, sql.om); assert.equal(cur.sekarang.pesanan, sql.n); assert.ok(Array.isArray(cur.rekomendasi) && cur.rekomendasi.length >= 1); assert.ok(cur.top.length >= 1); assert.ok(cur.kampanye.length >= 1);
-    const now = (await get('/api/kreator/laporan?type=bulan')).j.sekarang; assert.equal(now.sampel, 1); assert.equal(now.sampelBiaya, 55000);
+    const now = (await get('/api/kreator/laporan?type=bulan')).j.sekarang; assert.equal(now.sampel, 1); assert.equal(now.sampelBiaya, 55000); assert.equal(now.kreatorBaru, 1, 'hanya kreator yang dicatat manual bulan ini; kreator dari TikTok tidak dihitung baru karena riwayat pesanan belum 30 hari');
   });
   await ok('rekomendasi menyebut angka & alasan; "tanpa kontak" dan reward kosong terdeteksi; tidak ada saran tanpa dasar data', async () => {
     const r = (await get('/api/kreator/laporan?type=bulan')).j.rekomendasi; const all = r.map(x => x.judul + ' ' + x.detail).join(' | ');
@@ -238,6 +238,19 @@ try {
     assert.equal((await as(staf, '/api/analisa-harian')).s, 403); assert.equal((await as(staf, '/api/pesanan')).s, 403);
     const noM = await as(staf, '/api/kreator/cek-tarif', { method: 'POST', body: J({ creator_id: c1, tarif: 100000 }) }); assert.equal(noM.s, 400); assert.match(noM.j.error, /margin/i);
     const withM = await as(staf, '/api/kreator/cek-tarif', { method: 'POST', body: J({ creator_id: c1, tarif: 100000, margin: 30 }) }); assert.equal(withM.s, 200); assert.equal(withM.j.dasar.margin, 0.3); assert.ok(!('marginDari' in withM.j.dasar));
+  });
+  await ok('impor profil CSV: kreator yang ada diperbarui (hanya kolom terisi), yang baru jadi calon, jenis/angka tidak valid ditangani', async () => {
+    const csv = 'Akun;Pengikut;Jenis;Bidang;WhatsApp;Tarif\n@Kreator1;"250.000";KOL;otomotif;0812-9999-0000;Rp 150.000\nkreator2;;afiliasi;;;\n@baruan;12000;ugc;kuliner;;\n@jenisaneh;5000;selebgram;;;\n;;;;;\n@negatif;-5;kol;;;abc';
+    const r = (await get('/api/kreator/impor-profil', { method: 'POST', body: J({ text: csv }) })).j;
+    assert.deepEqual([r.diperbarui, r.baru, r.dilewati, r.jenisTidakDikenal], [2, 3, 0, 1], JSON.stringify(r));
+    const a = (await q('SELECT followers, kind, niche, contact, rate_card, status FROM creators WHERE id=$1', [c1]))[0]; assert.deepEqual([a.followers, a.kind, a.niche, a.contact, a.rate_card, a.status], ['250000', 'kol', 'otomotif', '0812-9999-0000', 150000, 'aktif']);
+    const b = (await q('SELECT followers, kind, niche, status FROM creators WHERE id=$1', [c2]))[0]; assert.deepEqual([b.kind, b.followers, b.niche], ['afiliasi', null, null], 'kolom kosong tidak menimpa data yang ada');
+    const n = (await q("SELECT followers, kind, status, source, handle FROM creators WHERE handle='@baruan'"))[0]; assert.deepEqual([n.followers, n.kind, n.status, n.source], ['12000', 'ugc', 'prospek', 'manual']);
+    const x = (await q("SELECT followers, kind, rate_card FROM creators WHERE handle='@negatif'"))[0]; assert.deepEqual([x.followers, x.kind, x.rate_card], [null, 'kol', null], 'angka negatif/tidak valid dibuang, bukan disimpan');
+    assert.equal((await q("SELECT kind FROM creators WHERE handle='@jenisaneh'"))[0].kind, null);
+    const again = (await get('/api/kreator/impor-profil', { method: 'POST', body: J({ text: csv }) })).j; assert.deepEqual([again.diperbarui, again.baru], [5, 0], 'mengimpor ulang tidak membuat duplikat');
+    assert.equal((await get('/api/kreator/impor-profil', { method: 'POST', body: J({ text: '' }) })).s, 400);
+    const pm = await as(await (async () => { const r2 = await get('/api/login', { method: 'POST', body: J({ username: 'baca', password: 'SementaraKuat99Baru1' }) }); return r2.h.get('set-cookie').split(';')[0]; })(), '/api/kreator/impor-profil', { method: 'POST', body: J({ text: csv }) }); assert.equal(pm.s, 403, 'pembaca tidak boleh mengimpor');
   });
   await ok('SPK dibuat dari data kreator dan kampanye (fee, komisi, jumlah video) dan menolak bila kreator tidak dipilih', async () => {
     await get('/api/spk/pihak1', { method: 'PUT', body: J({ name: 'CV Karya Contoh' }) });

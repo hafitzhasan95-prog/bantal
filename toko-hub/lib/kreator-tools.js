@@ -145,3 +145,36 @@ export function toCsv(rows, cols) {
   const cell = v => { if (v == null) return ''; let s = typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100).replace('.', ',')) : String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   return '﻿' + [cols.map(c => cell(c[1])).join(';'), ...rows.map(r => cols.map(c => cell(typeof c[0] === 'function' ? c[0](r) : r[c[0]])).join(';'))].join('\r\n') + '\r\n';
 }
+
+// ---------- Rekomendasi berbasis aturan ----------
+// BUKAN AI: aturan tetap atas data toko sendiri. Tiap saran menyebut angka yang mendasarinya; ambang yang dipakai tertulis di teks.
+// Aturan yang membandingkan dua periode hanya dipakai bila periode cukup panjang (>= 7 hari): pada 1-2 hari hasilnya hanya fluktuasi harian.
+export function rekomendasi({ perf, perfPrev, vstat, pipe, cur, money, rule, P }) {
+  const out = [], rp = v => 'Rp ' + Math.round(v).toLocaleString('id-ID'), add = (level, judul, detail) => out.push({ level, judul, detail });
+  const nama = a => a.slice(0, 3).map(x => x.name).join(', ') + (a.length > 3 ? ` +${a.length - 3}` : '');
+  const panjang = !P || P.hari >= 7;
+  const lama = pipe.sampelMenunggu.filter(s => s.hari > 14);
+  if (lama.length) add('warn', `${lama.length} sampel belum ada posting lebih dari 14 hari`, `${nama(lama.map(s => ({ name: s.name })))}. Ingatkan lewat WhatsApp (menu Alat > Broadcast), atau tandai "tidak posting" bila sudah menyerah.`);
+  const rugi = perf.filter(x => x.sampel >= 2 && x.omzet === 0);
+  if (rugi.length) add('warn', `${rugi.length} kreator menerima ≥2 sampel tanpa penjualan pada periode ini`, `${nama(rugi)}. Tahan kirim sampel baru sampai ada posting yang menghasilkan penjualan.`);
+  const dorman = perf.filter(x => x.omzet === 0 && (perfPrev.find(p => p.id === x.id)?.omzet || 0) > 0);
+  if (panjang && dorman.length) add('warn', `${dorman.length} kreator berhenti menjual dibanding periode sebelumnya`, `${nama(dorman)}. Pernah menghasilkan penjualan: layak dihubungi lagi.`);
+  const tot = perf.reduce((a, x) => a + x.omzet, 0), top = [...perf].sort((a, b) => b.omzet - a.omzet)[0];
+  if (top && perf.filter(x => x.omzet > 0).length >= 3 && tot > 0 && top.omzet / tot > 0.4) add('warn', 'Penjualan bergantung pada satu kreator', `${top.name} menyumbang ${Math.round(top.omzet / tot * 100)}% omzet kreator pada periode ini (ambang peringatan: di atas 40%). Cari kreator lain dengan produk yang sama.`);
+  if (vstat && vstat.q3 != null && vstat.kandidat > 0) add('info', `${vstat.kandidat} video punya CTR tinggi tetapi tanpa penjualan dalam 30 hari`, `CTR ada di kuartil teratas video toko yang bertayangan ≥ 1.000 (≥ ${(vstat.q3 * 100).toFixed(1).replace('.', ',')}%), dari ${vstat.n} video. Penonton tertarik tetapi tidak membeli: periksa harga, stok, dan halaman produk yang ditautkan.`);
+  if (money && cur.tanpaModal > 0) add('info', `${cur.tanpaModal} pesanan kreator belum bisa dihitung untungnya`, 'Isi modal (HPP) produk di menu Toko supaya untung per kreator dan keputusan tarif akurat.');
+  if (money) { const m = cur.margin; if (m != null && m > 0) { const mahal = perf.filter(x => x.rate_card > 0 && x.video > 0 && x.omzet / x.video * m < x.rate_card); if (mahal.length) add('warn', `Tarif ${mahal.length} kreator belum tertutup rata-rata omzet per videonya`, `${nama(mahal)}. Dihitung: omzet per video × margin ${(m * 100).toFixed(1).replace('.', ',')}% lebih kecil dari tarif. Gunakan menu "Cek tarif" untuk rincian.`); } }
+  if (ruleKosong(rule)) add('info', 'Aturan reward bulanan belum diatur', 'Isi tingkat omzet dan bonus di tab Reward supaya perhitungan bulanan bisa jalan.');
+  if (pipe.perluDihubungi.length) add('info', `${pipe.perluDihubungi.length} calon kreator belum dihubungi ≥7 hari`, `${nama(pipe.perluDihubungi)}. Kirim pesan pembuka dari template Broadcast.`);
+  if (P && P.hari >= 3 && cur.pesanan === 0) add('warn', 'Tidak ada penjualan dari kreator pada periode ini', 'Periksa sinkron afiliasi di menu Toko (Catatan koneksi) dan apakah ada kampanye yang berjalan.');
+  if (!out.length) add('ok', 'Tidak ada hal mendesak', 'Tidak ada aturan peringatan yang terpicu pada periode ini.');
+  return out;
+}
+
+// CTR video yang tinggi (kuartil teratas di antara video bertayangan >= 1.000) tetapi tanpa GMV 30 hari: keduanya angka TikTok untuk jendela 30 hari yang sama.
+export function statVideo(rows) {
+  const c = rows.map(v => Number(v.ctr)).filter(Number.isFinite).sort((a, b) => a - b);
+  if (c.length < 8) return { n: c.length, q3: null, kandidat: 0 };
+  const q3 = c[Math.floor(0.75 * (c.length - 1))];
+  return { n: c.length, q3, kandidat: rows.filter(v => Number(v.ctr) >= q3 && !(Number(v.gmv) > 0)).length };
+}

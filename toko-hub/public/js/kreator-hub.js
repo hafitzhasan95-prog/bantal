@@ -3,7 +3,7 @@
 import { $, esc, ic, api, S, can, rp, rpS, num, dec, pctS, tgl, qs, kpi, badge, empty, openModal, closeModal, toast, fail } from './core.js';
 
 const addD = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-const H = { lap: 'bulan-ini', alat: 'er', month: '', camps: [], creators: [], tpl: null, bc: null };
+const H = { lap: 'bulan-ini', lapSet: false, alat: 'er', month: '', camps: [], creators: [], tpl: null, bc: null };
 const LAP = [['minggu-ini', 'Minggu ini'], ['minggu-lalu', 'Minggu lalu'], ['bulan-ini', 'Bulan ini'], ['bulan-lalu', 'Bulan lalu']];
 const lapQuery = () => { const t = S.me.today; const [k, w] = H.lap.split('-'); const a = w === 'lalu' ? (k === 'minggu' ? addD(t, -7) : addD(t.slice(0, 7) + '-01', -1)) : t; return `type=${k}&anchor=${a}&platform=${S.f.platform}&shop=${S.f.shop || 0}`; };
 const LV = { ok: ['Aman', 'ok'], info: ['Info', 'info'], warn: ['Perhatian', 'warn'] };
@@ -34,6 +34,7 @@ const rerender = () => { const el = $('#kBody'); if (el) hubTab(H.tab, el); };
 // ===================== Laporan =====================
 async function tabLaporan(el) {
   H.tab = 'laporan';
+  if (!H.lapSet) { H.lapSet = true; if (Number(S.me.today.slice(8, 10)) <= 7) H.lap = 'bulan-lalu'; }   // awal bulan: bulan berjalan baru beberapa hari, jadi tampilkan bulan lalu dulu
   const r = await api('/api/kreator/laporan?' + lapQuery()), s = r.sekarang, d = r.delta, p = r.periode, m = money();
   const top = r.top.map(x => `<tr><td><b>${esc(x.name)}</b><span class="sub">${esc(x.handle || '')}</span><span class="sub mo">${rp(x.omzet)} · ${num(x.pesanan)} pesanan · komisi ${rp(x.komisi)}</span></td><td class="n">${rp(x.omzet)}${x.sebelumnya ? `<span class="sub">sebelumnya ${rp(x.sebelumnya)}</span>` : '<span class="sub">baru</span>'}</td><td class="n">${num(x.pesanan)}</td><td class="n">${rp(x.komisi)}</td><td class="n">${num(x.video)}</td>${m ? `<td class="n">${x.untung == null ? dash : rp(x.untung)}</td>` : ''}</tr>`).join('');
   const gerak = (arr, tone) => arr.map(x => `<div class="row3"><div class="rn"><b>${esc(x.name)}</b><span class="sub">${rp(x.sebelumnya)} → ${rp(x.omzet)}</span></div><div class="rv"><b class="${tone}">${x.selisih > 0 ? '+' : '−'}${rp(Math.abs(x.selisih))}</b></div><div></div></div>`).join('') || '<div class="mut small" style="padding:8px 6px">Tidak ada.</div>';

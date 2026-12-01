@@ -1,6 +1,6 @@
 // Menguji alat hitung Kreator (fungsi murni): kelompok, keterlibatan, cek tarif, tautan, template, WhatsApp, reward, SPK, CSV.
 import assert from 'node:assert/strict';
-import { tierOf, engagement, posisiEr, ratecard, parsePostUrl, hostTikTokOk, renderTemplate, waNumber, waLink, cleanRule, hitungReward, buatSpk, toCsv } from '../lib/kreator-tools.js';
+import { tierOf, engagement, posisiEr, ratecard, parsePostUrl, hostTikTokOk, renderTemplate, waNumber, waLink, cleanRule, hitungReward, buatSpk, toCsv, rekomendasi, statVideo } from '../lib/kreator-tools.js';
 import { resolveShort } from '../lib/routes-kreator.js';
 
 let n = 0;
@@ -97,5 +97,27 @@ await ok('CSV: titik koma + BOM, kutip bila perlu, angka bulat, desimal koma, da
   const c = toCsv([{ a: 'Dinda; "Rahma"', b: 1500, c: 0.5, d: '=HYPERLINK("x")', e: null, f: '@sum', g: '-1+1' }], [['a', 'Nama'], ['b', 'Omzet'], ['c', 'Rasio'], ['d', 'Rumus'], ['e', 'Kosong'], ['f', 'At'], ['g', 'Min']]);
   assert.ok(c.startsWith('﻿')); const [h, r] = c.slice(1).trim().split('\r\n'); assert.equal(h, 'Nama;Omzet;Rasio;Rumus;Kosong;At;Min');
   assert.equal(r, '"Dinda; ""Rahma""";1500;0,5;"\'=HYPERLINK(""x"")";;\'@sum;\'-1+1');
+});
+await ok('statistik video: butuh minimal 8 video; kandidat = CTR kuartil teratas dan tanpa GMV 30 hari', () => {
+  assert.deepEqual(statVideo([{ ctr: 0.1, gmv: 0 }]), { n: 1, q3: null, kandidat: 0 });
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ctr: (i + 1) / 100, gmv: i >= 9 ? 0 : 5000 }));   // ctr 0,01..0,12; tiga teratas tanpa GMV
+  const r = statVideo(rows); assert.equal(r.n, 12); assert.equal(r.q3, 0.09); assert.equal(r.kandidat, 3, 'ctr 0,09 (gmv 5000) tidak dihitung; 0,10 / 0,11 / 0,12 tanpa gmv dihitung -> 3');
+});
+await ok('rekomendasi: aturan dua-periode tidak dipakai pada periode pendek (fluktuasi harian), dipakai bila >= 7 hari', () => {
+  const base = { perf: [{ id: 1, name: 'A', omzet: 0, sampel: 0, video: 0 }], perfPrev: [{ id: 1, omzet: 900000 }], vstat: null, pipe: { sampelMenunggu: [], perluDihubungi: [] }, cur: { pesanan: 0, tanpaModal: 0, margin: null }, money: false, rule: { tiers: [{ min: 1, bonus: 1, persen: 0 }], bonusPerVideo: 0 } };
+  const judul = P => rekomendasi({ ...base, P }).map(x => x.judul).join(' | ');
+  assert.doesNotMatch(judul({ hari: 1 }), /berhenti menjual/); assert.doesNotMatch(judul({ hari: 2 }), /Tidak ada penjualan/); assert.match(judul({ hari: 3 }), /Tidak ada penjualan/);
+  assert.match(judul({ hari: 7 }), /1 kreator berhenti menjual/);
+  assert.equal(rekomendasi({ ...base, perf: [], perfPrev: [], cur: { pesanan: 5 }, P: { hari: 7 } })[0].level, 'ok', 'tanpa pemicu = "tidak ada hal mendesak"');
+});
+await ok('rekomendasi: setiap saran menyebut angka; kandidat video, sampel lama, ketergantungan satu kreator, tarif, dan modal kosong terdeteksi sesuai ambangnya', () => {
+  const perf = [{ id: 1, name: 'Besar', omzet: 800000, sampel: 0, video: 2, rate_card: 500000 }, { id: 2, name: 'B', omzet: 100000, sampel: 2, video: 1 }, { id: 3, name: 'C', omzet: 100000, sampel: 0, video: 1 }, { id: 4, name: 'D', omzet: 0, sampel: 2, video: 0 }];
+  const r = rekomendasi({ perf, perfPrev: perf, vstat: { n: 40, q3: 0.05, kandidat: 6 }, pipe: { sampelMenunggu: [{ name: 'X', hari: 20 }, { name: 'Y', hari: 5 }], perluDihubungi: [{ name: 'Z', hari: 9 }] }, cur: { pesanan: 9, tanpaModal: 4, margin: 0.4 }, money: true, rule: { tiers: [], bonusPerVideo: 0 }, P: { hari: 30 } });
+  const all = r.map(x => x.judul + ' ' + x.detail).join(' | ');
+  assert.match(all, /1 sampel belum ada posting lebih dari 14 hari/); assert.match(all, /1 kreator menerima ≥2 sampel tanpa penjualan/); assert.match(all, /Besar menyumbang 80% omzet/); assert.match(all, /6 video punya CTR tinggi.*≥ 5,0%.*dari 40 video/);
+  assert.match(all, /4 pesanan kreator belum bisa dihitung/); assert.match(all, /Tarif 1 kreator belum tertutup.*margin 40,0%/); assert.match(all, /Aturan reward bulanan belum diatur/); assert.match(all, /1 calon kreator belum dihubungi/);
+  for (const x of r) assert.ok(/\d/.test(x.judul + x.detail) || x.level === 'info', x.judul);
+  const tanpaUang = rekomendasi({ perf, perfPrev: perf, vstat: null, pipe: { sampelMenunggu: [], perluDihubungi: [] }, cur: { pesanan: 9 }, money: false, rule: { tiers: [{ min: 1, bonus: 1, persen: 0 }], bonusPerVideo: 0 }, P: { hari: 30 } }).map(x => x.judul + x.detail).join(' ');
+  assert.doesNotMatch(tanpaUang, /modal|margin|Tarif/i, 'peran tanpa izin keuangan tidak mendapat saran yang membocorkan modal/margin');
 });
 console.log(n ? `\n${n} tes gagal` : 'Semua tes lulus'); process.exit(n ? 1 : 0);

@@ -2,7 +2,7 @@
 import { db } from './db.js';
 import { parseFilter } from './analytics.js';
 import { can, audit } from './auth.js';
-import { num, dateStr } from './csv.js';
+import { num, dateStr, parseCsv } from './csv.js';
 import { today } from './dates.js';
 import { getSetting, setSetting } from './db.js';
 import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, laporanKreator, pipelineKreator, cekTarif, monthRange } from './kreator.js';
@@ -52,6 +52,34 @@ export async function kreatorRoutes(c) {
   if (p === '/api/kreator/performa' && m === 'GET') { const [a, b] = rangeQ(); return send(res, 200, { dari: a, sampai: b, rows: await performaKreator(f, a, b, { money }) }), true; }
   if (p === '/api/kreator/video' && m === 'GET') { const [a, b] = rangeQ(); return send(res, 200, await laporanVideo(f, a, b, { money })), true; }
   if (p === '/api/kreator/pipeline' && m === 'GET') return send(res, 200, await pipelineKreator()), true;
+
+  // ---- Impor profil kreator dari CSV (akun, pengikut, jenis, bidang, kontak, tarif): memperbarui yang sudah ada dan menambah yang baru
+  if (p === '/api/kreator/impor-profil' && m === 'POST') {
+    const rows = parseCsv(body.text).slice(0, 2000); if (!rows.length) return bad(400, 'Tidak ada baris data. Baris pertama harus judul kolom, mis. akun;pengikut;jenis;bidang;whatsapp;tarif.');
+    const pick = (r, ...k) => { for (const x of k) if (r[x] != null && r[x] !== '') return r[x]; return null; }, bare = v => String(v || '').trim().replace(/^@/, '').toLowerCase();
+    const KIND = { kol: 'kol', influencer: 'kol', afiliasi: 'afiliasi', affiliate: 'afiliasi', ugc: 'ugc' };
+    let baru = 0, upd = 0, skip = 0, jenisX = 0;
+    const exist = await db.all('SELECT id, handle, name FROM creators'), byKey = new Map(); for (const c of exist) { if (c.handle) byKey.set(bare(c.handle), c.id); byKey.set(bare(c.name), c.id); }
+    for (const r of rows) {
+      const handle = pick(r, 'akun', 'handle', 'username', 'tiktok', 'kreator'), name = pick(r, 'nama', 'name') || (handle ? String(handle).replace(/^@/, '') : null);
+      if (!handle && !name) { skip++; continue; }
+      const kindRaw = pick(r, 'jenis', 'kind', 'tipe'), kind = kindRaw ? KIND[bare(kindRaw)] : null; if (kindRaw && !kind) jenisX++;
+      const f = { followers: pick(r, 'pengikut', 'followers', 'follower'), niche: pick(r, 'bidang', 'niche', 'kategori'), contact: pick(r, 'whatsapp', 'kontak', 'contact', 'hp', 'telepon'), rate_card: pick(r, 'tarif', 'rate_card', 'ratecard', 'rate'), address: pick(r, 'alamat', 'address'), profile_url: pick(r, 'profil', 'link', 'profile_url') };
+      const vals = { followers: f.followers == null ? null : Math.round(num(f.followers) ?? NaN), niche: f.niche, contact: f.contact, rate_card: f.rate_card == null ? null : num(f.rate_card), address: f.address, profile_url: f.profile_url, kind };
+      for (const k of ['followers', 'rate_card']) if (vals[k] != null && !(Number.isFinite(vals[k]) && vals[k] >= 0)) vals[k] = null;
+      const id = byKey.get(bare(handle || name)) || byKey.get(bare(name));
+      if (id) {
+        await db.run(`UPDATE creators SET followers=COALESCE(?,followers), niche=COALESCE(?,niche), contact=COALESCE(?,contact), rate_card=COALESCE(?,rate_card), address=COALESCE(?,address), profile_url=COALESCE(?,profile_url), kind=COALESCE(?,kind) WHERE id=?`,
+          [vals.followers, vals.niche, vals.contact, vals.rate_card, vals.address, vals.profile_url, vals.kind, id]); upd++;
+      } else {
+        const h = handle ? (String(handle).startsWith('@') ? String(handle) : '@' + handle) : null;
+        const nid = (await db.run(`INSERT INTO creators(name,handle,followers,niche,contact,rate_card,address,profile_url,kind,status,source) VALUES(?,?,?,?,?,?,?,?,?,'prospek','manual') RETURNING id`, [String(name).slice(0, 120), h, vals.followers, vals.niche, vals.contact, vals.rate_card, vals.address, vals.profile_url, vals.kind])).rows[0].id;
+        byKey.set(bare(h || name), nid); byKey.set(bare(name), nid); baru++;
+      }
+    }
+    await audit(user, ip, 'impor-profil-kreator', `${upd} diperbarui, ${baru} baru`);
+    return send(res, 200, { ok: true, diperbarui: upd, baru, dilewati: skip, jenisTidakDikenal: jenisX }), true;
+  }
 
   // ---- Alat hitung
   if (p === '/api/kreator/engagement' && m === 'POST') { const r = engagement(body); return send(res, r.ok ? 200 : 400, r.ok ? r : { error: r.error }), true; }
