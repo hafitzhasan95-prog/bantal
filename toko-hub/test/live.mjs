@@ -102,7 +102,7 @@ try {
   srv3 = await startServer(env);
   await ok('migrasi v1 -> v3 pada database berisi data: kolom ordered_at & kolom/tabel baru muncul, versi 3, semua pesanan utuh, aplikasi tetap jalan', async () => {
     assert.equal((await get('/api/live', {}, srv3.base)).s, 200);
-    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '3');
+    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '4');
     assert.equal((await tdb.query("SELECT COUNT(*)::int AS n FROM information_schema.columns WHERE table_name='orders' AND column_name IN ('ordered_at','pstatus','cancel_by','is_cod','is_sample','fee_total','fee_json')")).rows[0].n, 7);
     assert.equal((await tdb.query("SELECT COUNT(*)::int AS n FROM information_schema.tables WHERE table_name='shop_daily'")).rows[0].n, 1);
     assert.equal((await tdb.query('SELECT COUNT(*)::int AS n FROM orders')).rows[0].n, sebelum);

@@ -68,13 +68,13 @@ async function persistAffiliate(shopId, rows) {
     let newCreators = 0;
     for (const u of new Set(rows.map(r => r.creator))) {
       if (byKey.has(bare(u))) continue;
-      byKey.set(bare(u), (await t.run("INSERT INTO creators(name,handle,status) VALUES(?,?, 'aktif') RETURNING id", [u, '@' + u])).rows[0].id); newCreators++;
+      byKey.set(bare(u), (await t.run("INSERT INTO creators(name,handle,status,source) VALUES(?,?, 'aktif', 'tiktok') RETURNING id", [u, '@' + u])).rows[0].id); newCreators++;
     }
-    const upd = [...new Map(rows.map(r => [r.order_no, r])).values()].map(r => ({ no: r.order_no, cid: byKey.get(bare(r.creator)), com: r.commission }));
+    const upd = [...new Map(rows.map(r => [r.order_no, r])).values()].map(r => ({ no: r.order_no, cid: byKey.get(bare(r.creator)), com: r.commission, cont: r.content_id || null, ctype: r.content_type || null }));
     const hit = new Set();
     for (const part of chunks(upd, 5000)) {
-      for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com FROM unnest(?::text[], ?::int[], ?::float8[]) AS v(ono, cid, com) WHERE o.shop_id=? AND o.order_no=v.ono RETURNING o.order_no',
-        [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com), shopId])).rows) hit.add(r.order_no);
+      for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com, content_id=COALESCE(v.cont, o.content_id), content_type=COALESCE(v.ctype, o.content_type) FROM unnest(?::text[], ?::int[], ?::float8[], ?::text[], ?::text[]) AS v(ono, cid, com, cont, ctype) WHERE o.shop_id=? AND o.order_no=v.ono RETURNING o.order_no',
+        [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com), part.map(x => x.cont), part.map(x => x.ctype), shopId])).rows) hit.add(r.order_no);
     }
     return { linked: hit.size, newCreators };
   });
@@ -117,6 +117,38 @@ async function syncShopDaily(shop, t) {
   }
 }
 
+// ---------- Performa video (views, CTR, GMV per video) + keterlibatan ----------
+// Jendela 30 hari terakhir tiap sinkron (angka TikTok untuk jendela itu). Keterlibatan (suka/komentar/bagikan) butuh satu panggilan per video, jadi hanya sebagian per sinkron:
+// video yang belum pernah diambil atau sudah lebih dari 3 hari, GMV terbesar dulu. Kegagalan (mis. izin Analytics belum ada) hanya dicatat.
+const ENG_PER_SYNC = Number(process.env.VIDEO_ENG_PER_SYNC || 40), ENG_STALE_DAYS = 3;
+async function syncVideos(shop, t) {
+  try {
+    const sh = { ...shop, extra: JSON.parse(shop.extra || '{}') }, to = today(), from = addDays(to, -29), nowTs = new Date().toISOString();
+    const r = await tiktok.fetchVideos(t, sh, from, to);
+    await insertMany(db, 'videos', ['shop_id', 'video_id', 'username', 'title', 'post_time', 'views', 'ctr', 'gmv', 'units', 'sku_orders', 'products', 'updated_at'],
+      lastBy(r.rows, x => x.video_id).map(x => ({ shop_id: shop.id, ...x, updated_at: nowTs })),
+      { conflict: 'ON CONFLICT(shop_id,video_id) DO UPDATE SET username=excluded.username, title=excluded.title, post_time=excluded.post_time, views=excluded.views, ctr=excluded.ctr, gmv=excluded.gmv, units=excluded.units, sku_orders=excluded.sku_orders, products=excluded.products, updated_at=excluded.updated_at' });
+    const stale = new Date(Date.now() - ENG_STALE_DAYS * 86400e3).toISOString();
+    const todo = await db.all('SELECT video_id FROM videos WHERE shop_id=? AND (eng_at IS NULL OR eng_at < ?) ORDER BY gmv DESC LIMIT ?', [shop.id, stale, ENG_PER_SYNC]);
+    let eng = 0, engFail = 0, lastErr = ''; const t0 = Date.now();
+    for (const v of todo) {
+      if (Date.now() - t0 > 45000) break;
+      try {
+        const e = await tiktok.fetchVideoEngagement(t, sh, v.video_id, from, to);
+        await db.run('UPDATE videos SET likes=?, comments=?, shares=?, eng_views=?, eng_at=? WHERE shop_id=? AND video_id=?', [e.likes, e.comments, e.shares, e.views, nowTs, shop.id, v.video_id]); eng++;
+      } catch (er) { engFail++; lastErr = er.message; await db.run('UPDATE videos SET eng_at=? WHERE shop_id=? AND video_id=?', [nowTs, shop.id, v.video_id]); if (engFail >= 3) break; }   // ditandai dicoba: tidak mengulang tiap sinkron
+    }
+    const link = await db.get(`SELECT COUNT(DISTINCT o.content_id)::int AS konten, COUNT(DISTINCT CASE WHEN v.video_id IS NOT NULL THEN o.content_id END)::int AS cocok
+      FROM orders o LEFT JOIN videos v ON v.shop_id=o.shop_id AND v.video_id=o.content_id WHERE o.shop_id=? AND o.content_id IS NOT NULL AND o.day >= ?`, [shop.id, addDays(to, -29)]);
+    await logEvent('tiktok', 'video ' + shop.name, true, `${r.rows.length} video${r.total != null ? ` (total_count TikTok ${r.total})` : ''}, halaman ${r.pages}${r.truncated ? ', terpotong batas halaman' : ''}; keterlibatan ${eng} video diambil${engFail ? `, ${engFail} gagal (${lastErr.slice(0, 120)})` : ''}; `
+      + `id konten pesanan afiliasi 30 hari: ${link.konten}, cocok dengan video: ${link.cocok}`);
+    return { ok: true, video: r.rows.length, keterlibatan: eng };
+  } catch (e) {
+    await logEvent('tiktok', 'video ' + shop.name, false, e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
 export async function syncShop(shop) {
   if (shop.demo) return { ok: true, skipped: 'demo' };
   const c = conn[shop.platform];
@@ -130,7 +162,8 @@ export async function syncShop(shop) {
     await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk` + (data.warning ? ' | catatan: ' + data.warning : ''));
     const afiliasi = shop.platform === 'tiktok' ? await syncAffiliate(shop, t) : undefined;   // tidak pernah melempar galat
     const analitik = shop.platform === 'tiktok' ? await syncShopDaily(shop, t) : undefined;   // idem
-    return { ok: true, orders: data.orders.length, warning: data.warning, afiliasi, analitik };
+    const video = shop.platform === 'tiktok' ? await syncVideos(shop, t) : undefined;   // idem
+    return { ok: true, orders: data.orders.length, warning: data.warning, afiliasi, analitik, video };
   } catch (e) {
     await db.run('UPDATE shops SET last_error=? WHERE id=?', [e.message, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, false, e.message);

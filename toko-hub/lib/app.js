@@ -18,6 +18,7 @@ import { bg } from './bg.js';
 import { diagEnabled, diagAuthorized, runDiag, runLaporan } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
+import { kreatorRoutes } from './routes-kreator.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
 // Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
@@ -45,6 +46,7 @@ const isInternal = e => !!e && (!!e.severity || /^E[A-Z]+$/.test(String(e.code |
 const userMsg = e => (e instanceof ConfigError ? 'Konfigurasi server belum lengkap: ' + e.message : isInternal(e) ? 'Terjadi kesalahan di server. Coba lagi sebentar lagi.' : e.message);
 const STAT_KREATOR = ['prospek', 'dihubungi', 'sampel_dikirim', 'sudah_posting', 'aktif', 'berhenti'];
 const STAT_SAMPEL = ['dikirim', 'diterima', 'sudah_posting', 'tidak_posting'];
+const KIND_KREATOR = ['kol', 'afiliasi', 'ugc'];
 
 // Membaca badan permintaan mentah. Di Vercel badan bisa sudah dibaca oleh runtime (req.body); tangani keduanya.
 // Jika melebihi batas: sisa data dibuang (tidak disimpan) dan permintaan dijawab 413, bukan memutus sambungan.
@@ -99,7 +101,8 @@ function routePerm(m, p) {
   if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
-  if (/^\/api\/(creators|samples)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
+  if (/^\/api\/(kreator\/(cek-tarif|engagement)|broadcast\/render)$/.test(p)) return ['kreator:lihat'];   // hitung saja, tidak mengubah data
+  if (/^\/api\/(creators|samples|kreator|kampanye|posts|broadcast|reward|spk)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
   if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan|analisa-harian)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
 }
@@ -155,6 +158,7 @@ async function api(req, res, url) {
   const need = routePerm(m, p);
   if (need && !need.some(x => can(user, x))) { await audit(user, ip, 'ditolak', `${m} ${p}`); return send(res, 403, { error: 'Anda tidak punya izin untuk tindakan ini.' }); }
   if (await privateRoutes(ctx)) return;
+  if (await kreatorRoutes(ctx)) return;
 
   if (p === '/api/import/chunk' && m === 'POST') {
     const id = String(q.id || ''), i = Number(q.i), n = Number(q.n);
@@ -287,7 +291,7 @@ async function api(req, res, url) {
   if (p === '/api/creators' && m === 'POST') {
     if (!String(body.name || '').trim()) return send(res, 400, { error: 'Nama kreator wajib diisi.' });
     const st = STAT_KREATOR.includes(body.status) ? body.status : 'prospek';
-    const r = await db.run('INSERT INTO creators(name,handle,platform,followers,niche,contact,status,commission_pct,notes) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id', [body.name.trim(), nz(body.handle), body.platform || 'tiktok', int(body.followers), nz(body.niche), nz(body.contact), st, num(body.commission_pct), nz(body.notes)]);
+    const r = await db.run('INSERT INTO creators(name,handle,platform,followers,niche,contact,status,commission_pct,notes,kind,rate_card,profile_url,address) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id', [body.name.trim(), nz(body.handle), body.platform || 'tiktok', int(body.followers), nz(body.niche), nz(body.contact), st, num(body.commission_pct), nz(body.notes), KIND_KREATOR.includes(body.kind) ? body.kind : null, num(body.rate_card), nz(body.profile_url), nz(body.address)]);
     return send(res, 200, { ok: true, id: r.rows[0].id });
   }
   if ((mm = p.match(/^\/api\/creators\/(\d+)$/))) {
@@ -304,7 +308,7 @@ async function api(req, res, url) {
       const cur = await db.get('SELECT * FROM creators WHERE id=?', [id]); if (!cur) return send(res, 404, { error: 'Tidak ditemukan' });
       const v = { ...cur, ...body };
       if (!STAT_KREATOR.includes(v.status)) v.status = cur.status;
-      await db.run('UPDATE creators SET name=?,handle=?,platform=?,followers=?,niche=?,contact=?,status=?,commission_pct=?,notes=? WHERE id=?', [v.name, nz(v.handle), v.platform, int(v.followers), nz(v.niche), nz(v.contact), v.status, num(v.commission_pct), nz(v.notes), id]);
+      await db.run('UPDATE creators SET name=?,handle=?,platform=?,followers=?,niche=?,contact=?,status=?,commission_pct=?,notes=?,kind=?,rate_card=?,profile_url=?,address=?,last_contact=? WHERE id=?', [v.name, nz(v.handle), v.platform, int(v.followers), nz(v.niche), nz(v.contact), v.status, num(v.commission_pct), nz(v.notes), KIND_KREATOR.includes(v.kind) ? v.kind : null, num(v.rate_card), nz(v.profile_url), nz(v.address), dateStr(v.last_contact) || null, id]);
       return send(res, 200, { ok: true });
     }
     if (m === 'DELETE') { const cr = await db.get('SELECT name FROM creators WHERE id=?', [id]); await db.run('DELETE FROM creators WHERE id=?', [id]); await audit(user, ip, 'kreator-hapus', cr?.name || id); return send(res, 200, { ok: true }); }
@@ -317,7 +321,8 @@ async function api(req, res, url) {
     const qty = Math.max(1, Math.round(Number(body.qty)) || 1), shop = Number(body.shop_id) || null;
     const name = body.product_name || (await db.get('SELECT MAX(name) AS n FROM products WHERE sku=?', [body.sku || '']))?.n || body.sku || 'Produk';
     const cost = body.cost != null && body.cost !== '' ? num(body.cost) : qty * await avgHpp(body.sku, shop);
-    await db.run('INSERT INTO samples(creator_id,shop_id,sku,product_name,qty,cost,sent_day,status) VALUES(?,?,?,?,?,?,?,?)', [cid, shop, nz(body.sku), name, qty, cost, dateStr(body.sent_day) || today(), 'dikirim']);
+    const camp = Number(body.campaign_id) || null; if (camp && !(await db.get('SELECT 1 AS x FROM campaigns WHERE id=?', [camp]))) return send(res, 400, { error: 'Kampanye tidak ditemukan.' });
+    await db.run('INSERT INTO samples(creator_id,shop_id,sku,product_name,qty,cost,sent_day,status,ship_cost,campaign_id) VALUES(?,?,?,?,?,?,?,?,?,?)', [cid, shop, nz(body.sku), name, qty, cost, dateStr(body.sent_day) || today(), 'dikirim', Math.max(0, num(body.ship_cost) || 0), camp]);
     await db.run(`UPDATE creators SET status='sampel_dikirim' WHERE id=? AND status IN ('prospek','dihubungi')`, [cid]);
     return send(res, 200, { ok: true });
   }

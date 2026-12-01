@@ -245,15 +245,16 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
     if (order === '?' && times.length >= 2) order = times[0] >= times[times.length - 1] ? 'turun' : 'naik';
     for (const o of list) {
       if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan/ditolak API)
-      const per = new Map();
+      const per = new Map(), cont = new Map();
       for (const s of o.skus || []) {
         const u = String(s.creator_username || '').trim().replace(/^@/, ''); if (!u) continue;
         const actual = money(s.actual_paid_commission), est = money(s.estimated_paid_commission);
         per.set(u, (per.get(u) || 0) + (actual > 0 ? actual : est));   // komisi sebenarnya bila sudah dibayar, kalau belum perkiraannya
+        if (s.content_id && !cont.has(u)) cont.set(u, { id: String(s.content_id), type: s.content_type ? String(s.content_type) : null });   // konten (video/live) yang mendatangkan pesanan
       }
       if (!per.size) continue;
       const [creator, commission] = [...per.entries()].sort((a, b) => b[1] - a[1])[0];   // satu pesanan = satu kreator (yang komisinya terbesar)
-      rows.push({ order_no: String(o.id), creator, commission });
+      rows.push({ order_no: String(o.id), creator, commission, content_id: cont.get(creator)?.id || null, content_type: cont.get(creator)?.type || null });
     }
     token = d.next_page_token || '';
     if (!token) break;
@@ -262,6 +263,31 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
     await sleep(150);
   }
   return { rows, pages, total, order, filter: useFilter ? 'dikirim' : 'ditolak API', sort: useSort ? 'dikirim' : 'ditolak API', truncated, paramNote };
+}
+
+// Performa video toko (terverifikasi di toko nyata: GET /analytics/202409/shop_videos/performance). Angka (views, CTR, GMV, ...) berlaku untuk jendela tanggal yang diminta.
+// Halaman besar dicoba dulu, lalu diperkecil bila TikTok menolak page_size. Dibatasi jumlah halaman & waktu supaya aman di fungsi serverless.
+export async function fetchVideos(t, shop, fromDay, toDay_, { maxPages = 80, budgetMs = 60000 } = {}) {
+  const ctx = { cipher: shop.extra.cipher }, rows = [], t0 = Date.now(), N = v => Number(v) || 0; let token = '', pages = 0, total = null, size = 50, truncated = false;
+  for (;;) {
+    let d;
+    try { d = await call(t, ctx, 'GET', '/analytics/202409/shop_videos/performance', { start_date_ge: fromDay, end_date_lt: addDays(toDay_, 1), page_size: size, sort_field: 'gmv', sort_order: 'DESC', currency: 'LOCAL', ...(token ? { page_token: token } : {}) }); }
+    catch (e) { if (pages === 0 && /page_?size/i.test(String(e.message)) && size > 10) { size = size > 20 ? 20 : 10; continue; } throw e; }
+    pages++; if (d.total_count != null) total = Number(d.total_count);
+    for (const v of d.videos || []) rows.push({ video_id: String(v.id), username: String(v.username || '').replace(/^@/, '') || null, title: v.title || null, post_time: v.video_post_time || null,
+      views: N(v.views), ctr: v.click_through_rate != null ? Number(v.click_through_rate) : null, gmv: N(v.gmv && v.gmv.amount), units: N(v.units_sold), sku_orders: N(v.sku_orders), products: JSON.stringify((v.products || []).map(p => ({ id: p.id, name: p.name }))) });
+    token = d.next_page_token || '';
+    if (!token) break;
+    if (pages >= maxPages || Date.now() - t0 > budgetMs) { truncated = true; break; }
+    await sleep(150);
+  }
+  return { rows, pages, total, truncated };
+}
+// Keterlibatan satu video (suka, komentar, bagikan, tayang). Satu panggilan per video, jadi dipanggil untuk sebagian video per sinkron.
+export async function fetchVideoEngagement(t, shop, videoId, fromDay, toDay_) {
+  const d = await call(t, { cipher: shop.extra.cipher }, 'GET', `/analytics/202409/shop_videos/${encodeURIComponent(videoId)}/performance`, { start_date_ge: fromDay, end_date_lt: addDays(toDay_, 1), granularity: 'ALL', with_comparison: 'false', currency: 'LOCAL' });
+  const e = d.engagement_data || {}, N = v => (v == null || v === '' ? null : Number(v));
+  return { views: N(e.total_views), likes: N(e.total_likes), comments: N(e.total_comments), shares: N(e.total_shares) };
 }
 
 // Pembaca mentah untuk diagnostik pengembang (lib/diag.js). Pembatasan path/metode ada di diag.js; di sini hanya menandatangani dan memanggil.

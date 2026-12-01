@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
@@ -251,6 +251,70 @@ CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, held_until BIGINT NOT NU
 CREATE TABLE IF NOT EXISTS upload_chunks(    -- unggahan Excel besar dipecah (batas badan permintaan Vercel 4,5 MB)
   upload_id TEXT NOT NULL, idx INTEGER NOT NULL, user_id INTEGER, data BYTEA NOT NULL, created BIGINT NOT NULL,
   PRIMARY KEY(upload_id, idx)
+);
+-- ---- v4: Kreator (kampanye, video, postingan, broadcast, reward) ----
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS content_id TEXT;      -- id konten (video/live) yang mendatangkan pesanan afiliasi, dari TikTok
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS content_type TEXT;    -- VIDEO | LIVE | PRODUCT_CARD ...
+CREATE INDEX IF NOT EXISTS ix_orders_content ON orders(shop_id, content_id);
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS kind TEXT;          -- kol | afiliasi | ugc (kosong = belum dikelompokkan)
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS rate_card DOUBLE PRECISION;   -- tarif per video (Rp), diisi manual
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS profile_url TEXT;
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS address TEXT;       -- alamat kirim sampel
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS last_contact TEXT;
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS source TEXT DEFAULT 'manual';   -- manual | tiktok (dibuat otomatis dari pesanan afiliasi)
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS ship_cost DOUBLE PRECISION DEFAULT 0;   -- ongkir kirim sampel
+CREATE TABLE IF NOT EXISTS videos(     -- performa video toko dari analitik TikTok (jendela 30 hari terakhir saat sinkron) + keterlibatan
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL,
+  username TEXT, title TEXT, post_time TEXT,
+  views BIGINT DEFAULT 0, ctr DOUBLE PRECISION, gmv DOUBLE PRECISION DEFAULT 0, units INTEGER DEFAULT 0, sku_orders INTEGER DEFAULT 0,
+  products TEXT,                       -- JSON [{id,name}]
+  likes BIGINT, comments BIGINT, shares BIGINT, eng_views BIGINT, eng_at TEXT,   -- keterlibatan: eng_views = tayangan pada panggilan yang sama dengan suka/komentar/bagikan
+  updated_at TEXT,
+  PRIMARY KEY(shop_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS ix_videos_user ON videos(shop_id, lower(username));
+CREATE TABLE IF NOT EXISTS campaigns(
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL, goal TEXT,
+  start_day TEXT, end_day TEXT,
+  status TEXT DEFAULT 'rencana',       -- rencana | berjalan | selesai
+  budget DOUBLE PRECISION, target_omzet DOUBLE PRECISION, target_pesanan INTEGER, commission_pct DOUBLE PRECISION,
+  notes TEXT,
+  created_at TEXT DEFAULT to_char(timezone('utc', now()), 'YYYY-MM-DD')
+);
+ALTER TABLE samples ADD COLUMN IF NOT EXISTS campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS campaign_creators(
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  fee DOUBLE PRECISION DEFAULT 0,      -- biaya tetap (endorse) untuk kreator ini di kampanye ini
+  target_videos INTEGER DEFAULT 1,
+  stage TEXT DEFAULT 'diajak',         -- diajak | setuju | sampel | posting | selesai | batal
+  notes TEXT,
+  PRIMARY KEY(campaign_id, creator_id)
+);
+CREATE TABLE IF NOT EXISTS posts(      -- tautan video/postingan kreator yang dicatat
+  id SERIAL PRIMARY KEY,
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+  url TEXT NOT NULL, video_id TEXT, username TEXT, posted_day TEXT,
+  views BIGINT, likes BIGINT, comments BIGINT, shares BIGINT,
+  source TEXT DEFAULT 'manual',        -- manual | tiktok (angka diambil otomatis dari analitik toko)
+  notes TEXT,
+  created_at TEXT DEFAULT to_char(timezone('utc', now()), 'YYYY-MM-DD')
+);
+CREATE INDEX IF NOT EXISTS ix_posts_creator ON posts(creator_id);
+CREATE TABLE IF NOT EXISTS broadcast_templates(
+  id SERIAL PRIMARY KEY, name TEXT NOT NULL, body TEXT NOT NULL,
+  created_at TEXT DEFAULT to_char(timezone('utc', now()), 'YYYY-MM-DD')
+);
+CREATE TABLE IF NOT EXISTS reward_payouts(
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  month TEXT NOT NULL,                 -- YYYY-MM
+  amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'belum',   -- belum | dibayar
+  paid_day TEXT, note TEXT,
+  PRIMARY KEY(creator_id, month)
 );
 `;
 
