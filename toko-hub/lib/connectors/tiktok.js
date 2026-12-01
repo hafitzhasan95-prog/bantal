@@ -238,3 +238,6 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
   }
   return { rows, pages, total, order, filter: useFilter ? 'dikirim' : 'ditolak API', sort: useSort ? 'dikirim' : 'ditolak API', truncated, paramNote };
 }
+
+// Pembaca mentah untuk diagnostik pengembang (lib/diag.js). Pembatasan path/metode ada di diag.js; di sini hanya menandatangani dan memanggil.
+export const rawRead = (t, shop, method, path, query = {}, body) => call(t, { cipher: shop.extra.cipher }, method, path, query, body);

@@ -1,0 +1,92 @@
+// Pemeriksaan API TikTok oleh pengembang (HANYA-BACA). MATI secara bawaan: aktif hanya bila DIAG_TOKEN (>= 32 karakter) diisi di Environment Variables,
+// dan setiap permintaan wajib membawa header x-diag-token yang sama. Hapus variabelnya untuk mematikan.
+//
+// Dipakai untuk mempelajari BENTUK respons API TikTok tanpa menebak (dokumentasi TikTok tidak terjangkau dari lingkungan pengembangan):
+//  - hanya endpoint BACA yang boleh (daftar putih akar API; metode POST hanya untuk /search, /performance, /query); segmen berverba tulis (create, update, cancel, ship, ...) ditolak;
+//  - yang dikembalikan hanya BENTUK: nama bidang + tipe + panjang daftar. Nilai hanya untuk bidang bertipe angka/status yang jelas BUKAN data pribadi
+//    (jumlah uang, biaya, status, alasan, tipe, mata uang, waktu). Nama, alamat, telepon, email, ID pembeli, dan semua ID tidak pernah dikembalikan;
+//  - nilai yang ditangkap antar langkah ({{nama}}) hanya hidup selama satu permintaan dan tidak dikembalikan.
+import crypto from 'node:crypto';
+import { tiktokAccess } from './sync.js';
+import { rawRead } from './connectors/tiktok.js';
+import { today, addDays } from './dates.js';
+
+export const diagEnabled = () => String(process.env.DIAG_TOKEN || '').length >= 32;
+export const diagAuthorized = req => {
+  const a = crypto.createHash('sha256').update(String(req.headers['x-diag-token'] || '')).digest(), b = crypto.createHash('sha256').update(String(process.env.DIAG_TOKEN || '')).digest();
+  return diagEnabled() && crypto.timingSafeEqual(a, b);
+};
+
+const ROOTS = new Set(['order', 'finance', 'product', 'analytics', 'return_refund', 'affiliate_seller', 'authorization', 'logistics', 'fulfillment', 'promotion', 'event', 'data_reconciliation']);
+const BLOCK_SEG = new Set(['create', 'update', 'edit', 'delete', 'cancel', 'approve', 'reject', 'ship', 'split', 'combine', 'upload', 'activate', 'deactivate', 'publish', 'recover', 'confirm', 'deliver', 'print', 'label', 'remove', 'add', 'set', 'batch', 'import']);
+export function pathAllowed(method, path) {
+  if (typeof path !== 'string' || path.includes('..') || path.includes('//') || /[%?#\\\s]/.test(path)) return false;   // pengalihan path (../), sandi persen, query/fragmen disisipkan
+  const m = /^\/([a-z_]+)\/(\d{6})((?:\/[A-Za-z0-9_.-]+)*)$/.exec(path);
+  if (!m || !ROOTS.has(m[1])) return false;
+  const segs = m[3].split('/').filter(Boolean);
+  if (segs.some(s => BLOCK_SEG.has(s.toLowerCase()))) return false;
+  if (method === 'GET') return true;
+  return method === 'POST' && ['search', 'performance', 'query'].includes(segs[segs.length - 1] || '');
+}
+
+// ---- bentuk respons (bukan isi) ----
+const SAFE_KEY = /(amount|fee|price|cost|total|discount|commission|tax|count|status|reason|type|currency|time|date|quantity|rate|ratio|percent|method|option|source|channel|initiator|granularity|is_|has_)/i;
+const PII_KEY = /(name|address|phone|email|nick|avatar|url|link|message|note|token|cipher|secret|user|buyer|recipient|district|city|province|zip|postal|street|tracking|id$)/i;
+function mergeElems(arr) {
+  const part = arr.slice(0, 10), objs = part.filter(x => x && typeof x === 'object' && !Array.isArray(x));
+  if (!objs.length || objs.length !== part.length) return arr[0];
+  const m = {}; for (const o of objs) for (const [k, v] of Object.entries(o)) if (m[k] === undefined || m[k] === null) m[k] = v;
+  return m;
+}
+export function sample(v, key = '', depth = 0) {
+  if (v === null || v === undefined) return 'kosong';
+  if (Array.isArray(v)) return v.length ? `[${v.length}× ${sample(mergeElems(v), key, depth + 1)}]` : '[kosong]';
+  if (typeof v === 'object') {
+    if (depth >= 9) return '{…}';
+    const ks = Object.keys(v);
+    return '{' + ks.slice(0, 40).map(k => `${k}: ${sample(v[k], k, depth + 1)}`).join(', ') + (ks.length > 40 ? ', …' : '') + '}';
+  }
+  const safe = SAFE_KEY.test(key) && !PII_KEY.test(key);
+  if (typeof v === 'number') return safe ? String(v) : 'angka';
+  if (typeof v === 'boolean') return String(v);
+  const s = String(v);
+  return safe && s.length <= 60 ? JSON.stringify(s) : 'teks';
+}
+
+const get = (o, p) => String(p).split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
+const subst = (v, vars) => {
+  if (typeof v === 'string') { const only = /^\{\{(\w+)\}\}$/.exec(v); return only ? (vars[only[1]] ?? '') : v.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? ''); }
+  if (Array.isArray(v)) return v.map(x => subst(x, vars));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x, vars)]));
+  return v;
+};
+const VER_INVALID = /Invalid API version|36009004/i;
+
+export async function runDiag(spec) {
+  const { t, shop } = await tiktokAccess(spec.shop_id);
+  const now = Math.floor(Date.now() / 1000), td = today();
+  const vars = { now, d1: now - 86400, d3: now - 3 * 86400, d7: now - 7 * 86400, d30: now - 30 * 86400, today: td, tomorrow: addDays(td, 1), ago7: addDays(td, -7), ago30: addDays(td, -30), ago90: addDays(td, -90) };
+  const out = [], t0 = Date.now();
+  for (const st of (Array.isArray(spec.steps) ? spec.steps : []).slice(0, 30)) {
+    if (Date.now() - t0 > 150000) { out.push({ name: st.name, ok: false, error: 'anggaran waktu habis' }); continue; }
+    const method = String(st.method || 'GET').toUpperCase(), res = { name: String(st.name || st.path).slice(0, 80), ok: false };
+    const versions = Array.isArray(st.versions) && st.versions.length ? st.versions : [null], invalid = [];
+    for (const v of versions) {
+      const path = String(subst(String(st.path), vars)).replace('{v}', v || '');
+      if (!pathAllowed(method, path)) { res.error = `path/metode tidak diizinkan: ${method} ${path}`; break; }
+      try {
+        const d = await rawRead(t, shop, method, path, subst(st.query || {}, vars), st.body === undefined ? undefined : subst(st.body, vars));
+        res.ok = true; res.path = path; res.shape = sample(d);
+        for (const [k, jp] of Object.entries(st.capture || {})) { const val = get(d, jp); if (val !== undefined && val !== null) vars[k] = typeof val === 'number' ? val : String(val); }
+        break;
+      } catch (e) {
+        const msg = String(e.message).slice(0, 320);
+        if (VER_INVALID.test(msg)) { invalid.push(v); continue; }
+        res.path = path; res.error = msg; break;
+      }
+    }
+    if (invalid.length) res.invalidVersions = invalid;
+    out.push(res);
+  }
+  return { ok: true, toko: shop.name, steps: out };
+}

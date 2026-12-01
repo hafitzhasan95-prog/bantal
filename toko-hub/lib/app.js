@@ -15,6 +15,7 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
+import { diagEnabled, diagAuthorized, runDiag } from './diag.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
 // Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
@@ -129,6 +130,11 @@ async function tiktokWebhook(req, res) {
 async function api(req, res, url) {
   const p = url.pathname, m = req.method, q = Object.fromEntries(url.searchParams), ip = clientIp(req);
   if (p === '/api/webhook/tiktok') return tiktokWebhook(req, res);   // publik (dipanggil server TikTok); sebelum pemeriksaan login dan badan JSON
+  // Pemeriksaan API TikTok oleh pengembang: tidak ada sama sekali (rute tidak dikenal) kecuali DIAG_TOKEN diisi; lihat lib/diag.js. Hanya-baca, hanya bentuk respons.
+  if (p === '/api/diag/tiktok' && diagEnabled()) {
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runDiag(spec));
+  }
   if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
     let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}
     if (!ok) return send(res, 403, { error: 'Asal permintaan tidak dikenali.' });

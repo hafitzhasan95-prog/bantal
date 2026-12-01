@@ -177,5 +177,12 @@ export async function probeAffiliateAll() {
   return out;
 }
 
+// Token segar + toko TikTok pertama (atau yang dipilih) untuk diagnostik pengembang. Tidak menyimpan apa pun.
+export async function tiktokAccess(shopId) {
+  const s = shopId ? await db.get("SELECT * FROM shops WHERE id=? AND demo=0 AND platform='tiktok'", [shopId]) : await db.get("SELECT * FROM shops WHERE demo=0 AND platform='tiktok' ORDER BY id LIMIT 1");
+  if (!s) throw new Error('Belum ada toko TikTok.');
+  return { t: await freshToken(s, tiktok), shop: { ...s, extra: JSON.parse(s.extra || '{}') } };
+}
+
 export const isConfigured = { tiktok: tiktok.configured, shopee: shopee.configured };
 export { tiktok, shopee };
