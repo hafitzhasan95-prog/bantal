@@ -44,7 +44,7 @@ export function sample(v, key = '', depth = 0) {
   if (typeof v === 'object') {
     if (depth >= 9) return '{…}';
     const ks = Object.keys(v);
-    return '{' + ks.slice(0, 40).map(k => `${k}: ${sample(v[k], k, depth + 1)}`).join(', ') + (ks.length > 40 ? ', …' : '') + '}';
+    return '{' + ks.slice(0, 150).map(k => `${k}: ${sample(v[k], k, depth + 1)}`).join(', ') + (ks.length > 150 ? ', …' : '') + '}';
   }
   const safe = SAFE_KEY.test(key) && !PII_KEY.test(key);
   if (typeof v === 'number') return safe ? String(v) : 'angka';
