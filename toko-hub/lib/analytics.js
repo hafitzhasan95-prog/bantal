@@ -178,7 +178,7 @@ export async function adsReport(f) {
     if (breakEven == null) { verdict = 'rugi'; text = 'Modal terlalu tinggi, iklan pasti rugi'; }
     else if (roas != null && roas >= breakEven * 1.5) { verdict = 'untung'; text = 'Untung. Boleh tambah anggaran'; }
     else if (roas != null && roas < breakEven) { verdict = 'rugi'; text = 'Rugi. Kurangi atau hentikan iklan'; }
-    return { sku: a.sku, name: price[a.sku]?.name ?? a.sku, spend: a.spend, adRevenue: a.rev, roas, breakEven, verdict, verdictText: text, hppKosong: h == null };
+    return { sku: a.sku, name: price[a.sku]?.name ?? a.sku, spend: a.spend, adRevenue: a.rev, roas, breakEven, verdict, verdictText: text, hppKosong: h == null, price: pr, hpp: h ?? null };
   }).sort((a, b) => b.spend - a.spend);
   const perShop = await Promise.all(shops.map(async s => { const k = await core({ ...f, shop: s.id }, [s.id]); return { ...s, spend: k.iklan, omzet: k.omzet, roas: k.roas }; }));
   const daily = ser.map(d => ({ day: d.day, iklan: d.iklan, omzet: d.omzet, roas: d.iklan ? d.omzet / d.iklan : null }));

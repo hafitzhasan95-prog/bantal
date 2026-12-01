@@ -318,3 +318,4 @@ tr.det[hidden]{display:none} tr.det td{background:var(--card2);padding:0}
 .lrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
 .rows .lrow:first-child{border-top:0} .lrow:hover{background:var(--card2)}
 select[data-hchg=stage]{min-width:150px}
+.sub.mo{display:none} @media (max-width:760px){.sub.mo{display:block}}

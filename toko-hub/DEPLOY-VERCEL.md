@@ -107,6 +107,16 @@ Batasan yang perlu diketahui:
 - SPK adalah template umum, **bukan nasihat hukum**; tinjau oleh orang yang berwenang sebelum dipakai.
 - Pencarian kreator di marketplace TikTok, pengajuan sampel TikTok, dan data live belum tersambung: endpoint-nya ditolak TikTok untuk semua versi yang dicoba (kemungkinan butuh izin API tambahan di Partner Center).
 
+## Iklan: impor laporan, ROAS, ROI, biaya per pesanan, analisa materi
+
+Biaya iklan TikTok **tidak** ada di API toko (iklannya dikelola di TikTok Ads Manager, API terpisah yang butuh pendaftaran pengembang dengan email perusahaan). Karena itu datanya masuk lewat **impor file ekspor** (CSV atau Excel .xlsx) atau catatan manual:
+
+- Kolom dikenali dari **nama alternatif** (mis. `Date`/`tanggal`, `Cost`/`Spend`/`biaya`, `Gross revenue`/`GMV`/`omzet`, `Orders (SKU)`/`pesanan`, `Clicks`/`klik`, `Impressions`/`tayangan`, `Ad name`/`Creative`/`materi`, `Campaign name`/`kampanye`). Hanya biaya yang wajib. Setelah impor, aplikasi menampilkan kolom mana yang dikenali dan mana yang tidak dipakai. Nama kolom di ekspor TikTok yang sebenarnya **belum diuji** (belum ada contoh file); bila ada yang tidak dikenali, kirim contoh filenya supaya daftar nama ditambah.
+- Baris pembuka sebelum judul kolom dilewati; baris "Total" diabaikan; impor ulang file yang sama menimpa (tidak menggandakan). File tanpa kolom tanggal (ringkasan satu periode) butuh tanggal bawaan. File Excel maksimal sekitar 3 MB (batas badan permintaan Vercel).
+- Baris per materi/kampanye masuk ke `ad_creatives`; total harian dihitung dari situ dan menimpa catatan harian lain pada tanggal yang sama.
+
+Definisi: **ROAS** = omzet iklan ÷ biaya iklan; **ROI** = (omzet iklan × margin − biaya) ÷ biaya, dengan margin = untung sebelum iklan ÷ omzet dari pesanan 30 hari yang untungnya bisa dihitung (kosong bila belum ada ≥ 20 pesanan); **biaya per pesanan** = biaya ÷ pesanan dari iklan. Omzet iklan adalah angka atribusi platform dan bisa tumpang tindih dengan penjualan organik, jadi ROAS cenderung optimistis. Tabel ringkasan per periode (hari ini, kemarin, 7 hari, 30 hari, 3 bulan) tidak mengikuti filter tanggal. Analisa materi membandingkan ROAS tiap materi dengan rata-rata semua materi (unggul ≥ 1,25×, lemah ≤ 0,75× atau ≥ 50 klik tanpa pesanan; porsi biaya < 3% tidak dinilai): aturan sederhana buatan aplikasi, bukan standar industri. Titik impas per produk memakai biaya platform dan ongkir rata-rata nyata dari pesanan cair.
+
 ## Diagnostik pengembang (mati bawaan)
 
 `POST /api/diag/tiktok` dan `POST /api/diag/laporan` hanya ada bila `DIAG_TOKEN` (>= 32 karakter) diisi di Environment Variables, dan wajib header `x-diag-token`. Hanya-baca: endpoint TikTok dibatasi daftar putih, yang dikembalikan hanya bentuk respons / angka (tanpa nama, alamat, ID, atau kode pembeli). Hapus variabelnya untuk mematikan. Lihat `lib/diag.js`.

@@ -19,6 +19,8 @@ import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator } from './
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
+import { iklanReport, mapRows, sheetsToObjects, importIklan } from './iklan.js';
+import { readXlsx } from './xlsx.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
 // Di Vercel tidak ada kode acak (tiap instance akan berbeda), jadi APP_PASSWORD wajib diisi.
@@ -202,7 +204,7 @@ async function api(req, res, url) {
   if (p === '/api/summary') return send(res, 200, await summary(f));
   if (p === '/api/daily') return send(res, 200, { series: await series(f) });
   if (p === '/api/products') return send(res, 200, await productReport(f, { includeAds: q.ads !== '0', includeSamples: q.samples !== '0' }));
-  if (p === '/api/ads' && m === 'GET') return send(res, 200, await adsReport(f));
+  if (p === '/api/ads' && m === 'GET') return send(res, 200, await iklanReport(f));
   if (p === '/api/alerts') return send(res, 200, await buildAlerts());
   if (p === '/api/analisa') return send(res, 200, await analyze(f));
   if (p === '/api/creators' && m === 'GET') {
@@ -242,6 +244,18 @@ async function api(req, res, url) {
   }
 
   // --- Iklan manual
+  if (p === '/api/import/iklan' && m === 'POST') {   // CSV (teks) atau Excel (base64); kolom dikenali dari nama alternatif, hasil pengenalannya dikembalikan
+    const shop = Number(body.shop_id); if (!shop || !(await db.get('SELECT 1 AS x FROM shops WHERE id=?', [shop]))) return send(res, 400, { error: 'Pilih toko dulu.' });
+    const opt = { defaultDay: dateStr(body.default_day) || undefined }; let r;
+    try {
+      if (body.file_b64) r = mapRows(sheetsToObjects(readXlsx(Buffer.from(String(body.file_b64), 'base64'))), opt);
+      else { const lines = String(body.text || '').split(/\r?\n/); let first; for (let k = 0; k < Math.min(12, lines.length); k++) { r = mapRows(parseCsv(lines.slice(k).join('\n')), opt); first ||= r; if (!r.error) break; } if (r && r.error) r = first; }   // gagal semua: laporkan hasil dari baris pertama (judul sebenarnya), bukan percobaan terakhir   // abaikan baris pembuka sebelum judul kolom
+    } catch (e) { if (isInternal(e)) throw e; return send(res, 400, { error: e.message }); }
+    if (!r || r.error) return send(res, 400, { error: r?.error || 'File kosong.', dikenali: r?.dikenali, tidakDikenali: r?.tidakDikenali });
+    if (!r.items.length) return send(res, 400, { error: 'Tidak ada baris yang bisa dibaca (tanggal atau biaya kosong).', dikenali: r.dikenali, tidakDikenali: r.tidakDikenali });
+    const sum = await importIklan(shop, r.items); await audit(user, ip, 'impor-iklan', `${sum.baris} baris, ${sum.hari} hari`);
+    return send(res, 200, { ok: true, ...sum, dilewati: r.dilewati, barisTotalDiabaikan: r.barisTotalDiabaikan, dikenali: r.dikenali, tidakDikenali: r.tidakDikenali });
+  }
   if (p === '/api/ads' && m === 'POST') {
     const shop = Number(body.shop_id), day = dateStr(body.day), spend = num(body.spend);
     if (!shop || !day || spend == null) return send(res, 400, { error: 'Pilih toko, tanggal, dan isi biaya iklan.' });

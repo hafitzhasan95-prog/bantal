@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
@@ -251,6 +251,16 @@ CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, held_until BIGINT NOT NU
 CREATE TABLE IF NOT EXISTS upload_chunks(    -- unggahan Excel besar dipecah (batas badan permintaan Vercel 4,5 MB)
   upload_id TEXT NOT NULL, idx INTEGER NOT NULL, user_id INTEGER, data BYTEA NOT NULL, created BIGINT NOT NULL,
   PRIMARY KEY(upload_id, idx)
+);
+-- ---- v6: Iklan (pesanan/klik/tayangan dari iklan, dan rincian per kampanye/materi) ----
+ALTER TABLE ad_spend ADD COLUMN IF NOT EXISTS orders INTEGER;
+ALTER TABLE ad_spend ADD COLUMN IF NOT EXISTS impressions BIGINT;
+ALTER TABLE ad_spend ADD COLUMN IF NOT EXISTS clicks BIGINT;
+CREATE TABLE IF NOT EXISTS ad_creatives(
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  day TEXT NOT NULL, campaign TEXT NOT NULL DEFAULT '', creative TEXT NOT NULL DEFAULT '',
+  spend DOUBLE PRECISION NOT NULL DEFAULT 0, impressions BIGINT DEFAULT 0, clicks BIGINT DEFAULT 0, orders INTEGER DEFAULT 0, revenue DOUBLE PRECISION DEFAULT 0,
+  PRIMARY KEY(shop_id, day, campaign, creative)
 );
 -- ---- v4: Kreator (kampanye, video, postingan, broadcast, reward) ----
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS content_id TEXT;      -- id konten (video/live) yang mendatangkan pesanan afiliasi, dari TikTok
