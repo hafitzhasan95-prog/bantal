@@ -15,7 +15,7 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag, runLaporan } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
@@ -143,6 +143,10 @@ async function api(req, res, url) {
   if (p === '/api/diag/laporan' && diagEnabled()) {   // angka saja (tanpa nama/kode pembeli): ringkasan Pesanan + rekonsiliasi dengan analitik TikTok
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runLaporan(spec));
+  }
+  if (p === '/api/diag/kreator' && diagEnabled()) {   // angka saja: ringkasan laporan Kreator pada data nyata
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runKreator(spec));
   }
   if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
     let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}

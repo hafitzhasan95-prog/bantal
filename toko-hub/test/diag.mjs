@@ -91,6 +91,14 @@ try {
     const r = await lap({ 'x-diag-token': TOKEN }); assert.equal(r.s, 200, r.raw); assert.ok(r.j.ringkas && Array.isArray(r.j.rekonsiliasi) && r.j.rekonsiliasi.length >= 1 && r.j.cakupan14hari);
     assert.ok(!/BUYER|buyer_hash|kode/i.test(r.raw), 'kode/ID pembeli tidak boleh ada di laporan diagnostik'); assert.equal((await fetch(off.base + '/api/diag/laporan', { method: 'POST', headers: { 'x-diag-token': TOKEN } })).status, 401, 'tanpa DIAG_TOKEN rute tidak ada');
   });
+  await ok('ringkasan Kreator diagnostik: butuh token, hanya angka (tanpa nama/akun/id), semua laporan berjalan tanpa galat, dan tanpa DIAG_TOKEN rutenya tidak ada', async () => {
+    const kr = async (hdr = {}, b = '{}') => { const r = await fetch(on.base + '/api/diag/kreator', { method: 'POST', headers: { 'content-type': 'application/json', ...hdr }, body: b }); const raw = await r.text(); let j = null; try { j = JSON.parse(raw); } catch {} return { s: r.status, j, raw }; };
+    assert.equal((await kr()).s, 403); assert.equal((await kr({ 'x-diag-token': 'salah' })).s, 403);
+    const r = await kr({ 'x-diag-token': TOKEN }); assert.equal(r.s, 200, r.raw); assert.ok(r.j.performa && r.j.video && r.j.reward && r.j.laporan && r.j.laporanMinggu, r.raw.slice(0, 300));
+    for (const [k, v] of Object.entries(r.j.waktu)) assert.equal(typeof v, 'number', `${k}: ${v}`);
+    assert.ok(!/handle|username|"name"|contact/i.test(r.raw), 'nama/akun/kontak tidak boleh ada di ringkasan diagnostik');
+    assert.equal((await fetch(off.base + '/api/diag/kreator', { method: 'POST', headers: { 'x-diag-token': TOKEN } })).status, 401, 'tanpa DIAG_TOKEN rute tidak ada');
+  });
   await ok('token pemeriksaan, token toko, dan app secret tidak bocor ke log server', async () => {
     assert.ok(!on.log.includes('AT-PALSU') && !on.log.includes(SECRET) && !on.log.includes(TOKEN), 'rahasia bocor ke log');
   });

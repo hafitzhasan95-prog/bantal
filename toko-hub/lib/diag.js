@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { tiktokAccess } from './sync.js';
 import { rawRead } from './connectors/tiktok.js';
 import { today, addDays } from './dates.js';
+import { laporanKreator, performaKreator, laporanVideo, rewardReport } from './kreator.js';
 
 export const diagEnabled = () => String(process.env.DIAG_TOKEN || '').length >= 32;
 export const diagAuthorized = req => {
@@ -117,4 +118,19 @@ export async function runLaporan(spec) {
       tiktokGmv: tkBy.has(o.day) ? Math.round(tkBy.get(o.day).gmv) : null, tiktokPesanan: tkBy.has(o.day) ? tkBy.get(o.day).orders : null, tiktokSkuPesanan: tkBy.has(o.day) ? tkBy.get(o.day).sku_orders : null,
       pengunjung: tkBy.has(o.day) ? tkBy.get(o.day).visitors : null, tayangan: tkBy.has(o.day) ? tkBy.get(o.day).impressions : null, lihatHalaman: tkBy.has(o.day) ? tkBy.get(o.day).page_views : null })),
   };
+}
+
+// Ringkasan angka halaman Kreator pada data nyata (tanpa nama, akun, atau id): memastikan laporan berjalan tanpa galat dan cukup cepat.
+export async function runKreator(spec = {}) {
+  const f = { platform: 'all', shop: 0 }, to = today(), from = addDays(to, -29), t = {}, tick = async (k, fn) => { const t0 = Date.now(); try { const v = await fn(); t[k] = Date.now() - t0; return v; } catch (e) { t[k] = 'GALAT: ' + e.message.slice(0, 200); return null; } };
+  const [bulan, minggu, perf, vid, rw] = [await tick('laporanBulan_ms', () => laporanKreator(f, 'bulan', spec.anchor, { money: true })), await tick('laporanMinggu_ms', () => laporanKreator(f, 'minggu', spec.anchor, { money: true })),
+    await tick('performa_ms', () => performaKreator(f, from, to, { money: true })), await tick('video_ms', () => laporanVideo(f, from, to, { money: true })), await tick('reward_ms', () => rewardReport(f, spec.month))];
+  const sum = (a, k) => a.reduce((x, r) => x + (Number(r[k]) || 0), 0), top = perf ? [...perf].sort((a, b) => b.omzet - a.omzet) : [];
+  return { ok: true, waktu: t,
+    laporan: bulan ? { periode: bulan.periode, sekarang: bulan.sekarang, delta: bulan.delta, jumlahTop: bulan.top.length, rekomendasiJudul: bulan.rekomendasi.map(x => x.judul), pipeline: bulan.pipeline.status } : null,
+    laporanMinggu: minggu ? { periode: minggu.periode, sekarang: minggu.sekarang } : null,
+    performa: perf ? { kreator: perf.length, adaPenjualan: perf.filter(x => x.omzet > 0).length, omzet: sum(perf, 'omzet'), pesanan: sum(perf, 'pesanan'), komisi: sum(perf, 'komisi'), untung: sum(perf, 'untung'), tanpaModal: sum(perf, 'tanpaModal'),
+      denganEr: perf.filter(x => x.er != null).length, denganTier: perf.filter(x => x.tier).length, denganVideo: perf.filter(x => x.video > 0).length, top3PersenOmzet: top.length && sum(perf, 'omzet') ? top.slice(0, 3).reduce((a, x) => a + x.omzet, 0) / sum(perf, 'omzet') : null } : null,
+    video: vid ? { total: vid.total, dikembalikan: vid.rows.length, denganPesanan: vid.rows.filter(x => x.pesanan > 0).length, denganEr: vid.rows.filter(x => x.er != null).length, denganJudul: vid.rows.filter(x => x.judul).length, denganKreator: vid.rows.filter(x => x.kreator).length, omzetTotal: sum(vid.rows, 'omzet') } : null,
+    reward: rw ? { month: rw.month, baris: rw.rows.length, aturanKosong: rw.aturanKosong, omzet: rw.total.omzet } : null };
 }
