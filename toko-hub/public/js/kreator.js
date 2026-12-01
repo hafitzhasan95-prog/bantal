@@ -1,10 +1,14 @@
 import { $, esc, ic, api, S, can, rp, rpS, num, dec, tgl, qs, kpi, head, badge, empty, openModal, closeModal, toast, fail } from './core.js';
 import { sumberNote } from './iklan.js';
+import { hubTab } from './kreator-hub.js';
 
 const KS = { prospek: ['Calon', ''], dihubungi: ['Sudah dihubungi', 'info'], sampel_dikirim: ['Sampel dikirim', 'warn'], sudah_posting: ['Sudah posting', 'info'], aktif: ['Aktif jualan', 'ok'], berhenti: ['Berhenti', ''] };
 const SS = { dikirim: 'Dikirim', diterima: 'Sudah diterima', sudah_posting: 'Sudah posting', tidak_posting: 'Tidak posting' };
 const LB = { bintang: ['Sangat untung', 'ok'], baik: ['Untung', 'ok'], pantau: ['Dipantau', 'warn'], rugi: ['Belum balik modal', 'bad'], menunggu: ['Menunggu hasil', 'info'], baru: ['Baru', ''], berhenti: ['Berhenti', ''] };
-const kst = { tab: 'daftar', status: 'all', q: '' };
+const TABS = [['laporan', 'Laporan'], ['daftar', 'Kreator'], ['video', 'Video'], ['kampanye', 'Kampanye'], ['sampel', 'Sampel'], ['reward', 'Reward'], ['alat', 'Alat']];
+const kst = { tab: 'laporan', status: 'all', q: '', kind: 'all' };
+const KINDL = { kol: 'KOL', afiliasi: 'Afiliasi', ugc: 'UGC' };
+const tierOf = f => (f == null || f === '' || !(Number(f) >= 0) ? null : Number(f) < 1e4 ? 'Nano' : Number(f) < 1e5 ? 'Mikro' : Number(f) < 1e6 ? 'Makro' : 'Mega');   // sama dengan lib/kreator-tools.js
 let cr = null, samples = [], prodList = [];
 
 export async function pageKreator() {
@@ -19,21 +23,22 @@ export async function pageKreator() {
     ${kpi('Omzet dari kreator', rpS(t.omzet), `komisi ${rpS(t.komisi)}`, null, { icon: 'cart' })}
   </div>
   ${cr.tanpaNama.pesanan ? `<div class="note">${ic('link', 16)}<div><b>Afiliasi tanpa nama kreator:</b> ${num(cr.tanpaNama.pesanan)} pesanan (${rpS(cr.tanpaNama.omzet)} omzet) membayar komisi ${rpS(cr.tanpaNama.komisi)} pada periode ini. File Shopee tidak mencantumkan nama kreatornya.</div></div>` : ''}
-  <div class="card"><div class="tabs"><button data-tab="daftar" class="${kst.tab === 'daftar' ? 'on' : ''}">Daftar kreator</button><button data-tab="sampel" class="${kst.tab === 'sampel' ? 'on' : ''}">Pengiriman sampel</button></div><div id="kBody"></div></div>`;
+  <div class="card"><div class="tabs scrolltabs">${TABS.map(([k, l]) => `<button data-tab="${k}" class="${kst.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="kBody"></div></div>`;
 }
 export function kreatorBody() {
   const el = $('#kBody'); if (!el || !cr) return; const edit = can('kreator:ubah');
+  if (!['daftar', 'sampel'].includes(kst.tab)) return hubTab(kst.tab, el);
   if (kst.tab === 'sampel') {
     const T = S.me.today;
     el.innerHTML = `<div class="tw"><table><thead><tr><th>Kreator</th><th>Produk</th><th>Dikirim</th><th>Status</th><th class="adv">Link video</th><th></th></tr></thead><tbody>
-    ${samples.map(s => { const old = ['dikirim', 'diterima'].includes(s.status) && (Date.parse(T) - Date.parse(s.sent_day)) / 864e5 > 14; return `<tr><td>${esc(s.creator_name)}<span class="sub">${esc(s.handle || '')}</span></td><td>${esc(s.product_name)} ×${s.qty}<span class="sub">Modal ${rp(s.cost)}</span></td><td>${tgl(s.sent_day)}${old ? '<span class="sub down">lebih dari 14 hari</span>' : ''}</td>
+    ${samples.map(s => { const old = ['dikirim', 'diterima'].includes(s.status) && (Date.parse(T) - Date.parse(s.sent_day)) / 864e5 > 14; return `<tr><td>${esc(s.creator_name)}<span class="sub">${esc(s.handle || '')}</span></td><td>${esc(s.product_name)} ×${s.qty}<span class="sub">Modal ${rp(s.cost)}${s.ship_cost ? ` · ongkir ${rp(s.ship_cost)}` : ''}</span></td><td>${tgl(s.sent_day)}${old ? '<span class="sub down">lebih dari 14 hari</span>' : ''}</td>
       <td><select data-sample="${s.id}" ${edit ? '' : 'disabled'}>${Object.entries(SS).map(([k, l]) => `<option value="${k}" ${s.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
       <td class="adv"><input data-url="${s.id}" value="${esc(s.post_url || '')}" placeholder="https://..." style="min-width:160px" ${edit ? '' : 'disabled'}></td><td>${edit ? `<button class="btn sm" data-delsample="${s.id}" title="Hapus">${ic('trash', 14)}</button>` : ''}</td></tr>`; }).join('') || `<tr><td colspan="6">${empty('Belum ada sampel.')}</td></tr>`}</tbody></table></div>`; return;
   }
-  const q = kst.q.toLowerCase(), rows = cr.rows.filter(r => (kst.status === 'all' || r.status === kst.status) && (!q || (r.name + (r.handle || '')).toLowerCase().includes(q)));
-  el.innerHTML = `<div class="toolbar"><div class="search">${ic('search', 16)}<input id="kq" placeholder="Cari kreator" value="${esc(kst.q)}"></div><select id="kst" style="width:auto"><option value="all">Semua status</option>${Object.entries(KS).map(([k, v]) => `<option value="${k}" ${kst.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div>
+  const q = kst.q.toLowerCase(), rows = cr.rows.filter(r => (kst.status === 'all' || r.status === kst.status) && (kst.kind === 'all' || (kst.kind === 'none' ? !r.kind : r.kind === kst.kind)) && (!q || (r.name + (r.handle || '')).toLowerCase().includes(q)));
+  el.innerHTML = `<div class="toolbar"><div class="search">${ic('search', 16)}<input id="kq" placeholder="Cari kreator" value="${esc(kst.q)}"></div><select id="kst" style="width:auto"><option value="all">Semua status</option>${Object.entries(KS).map(([k, v]) => `<option value="${k}" ${kst.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select><select id="kkind" style="width:auto"><option value="all">Semua jenis</option>${Object.entries(KINDL).map(([k, v]) => `<option value="${k}" ${kst.kind === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="none" ${kst.kind === 'none' ? 'selected' : ''}>Belum dikelompokkan</option></select></div>
   <div class="tw"><table><thead><tr><th>Kreator</th><th>Status kerja sama</th><th class="n">Sampel</th><th class="n adv">Modal sampel</th><th class="n">Omzet</th><th class="n adv">Komisi</th><th class="n adv">Balik modal</th><th>Penilaian</th></tr></thead><tbody>
-  ${rows.map(r => { const lb = LB[r.label]; return `<tr class="click" data-cr="${r.id}"><td><b>${esc(r.name)}</b><span class="sub">${esc(r.handle || '')}${r.followers ? ' · ' + (r.followers >= 1000 ? dec(r.followers / 1000, 0) + ' rb' : r.followers) + ' pengikut' : ''}</span></td>
+  ${rows.map(r => { const lb = LB[r.label]; return `<tr class="click" data-cr="${r.id}"><td><b>${esc(r.name)}</b><span class="sub">${esc(r.handle || '')}${KINDL[r.kind] ? ' · ' + KINDL[r.kind] : ''}${tierOf(r.followers) ? ' · ' + tierOf(r.followers) : ''}${r.rate_card ? ' · tarif ' + rp(r.rate_card) : ''}${r.followers ? ' · ' + (r.followers >= 1000 ? dec(r.followers / 1000, 0) + ' rb' : r.followers) + ' pengikut' : ''}</span></td>
     <td><select data-crstatus="${r.id}" ${edit ? '' : 'disabled'}>${Object.entries(KS).map(([k, v]) => `<option value="${k}" ${r.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></td>
     <td class="n">${r.sampelJumlah}<span class="sub">posting ${r.sudahPosting}/${r.sampelJumlah}</span></td><td class="n adv">${rp(r.sampelBiaya)}</td><td class="n">${rp(r.omzetPeriode)}</td><td class="n adv">${rp(r.komisiPeriode)}</td><td class="n adv">${r.perRupiahHpp != null ? dec(r.perRupiahHpp, 0) + 'x' : '-'}</td>
     <td>${badge(lb[0], lb[1])}<span class="sub">${esc(r.labelText)}</span></td></tr>`; }).join('') || `<tr><td colspan="8">${empty('Belum ada kreator.')}</td></tr>`}</tbody></table></div>
@@ -44,6 +49,8 @@ function creatorForm(c = {}) {
   <div class="form2"><label class="f">Nama<input name="name" required value="${esc(c.name)}"></label><label class="f">Akun TikTok / IG<input name="handle" placeholder="@namakreator" value="${esc(c.handle)}"></label></div>
   <div class="form2"><label class="f">Jumlah pengikut<input name="followers" inputmode="numeric" value="${esc(c.followers)}"></label><label class="f">Nomor WhatsApp<input name="contact" inputmode="tel" value="${esc(c.contact)}"></label></div>
   <div class="form2"><label class="f">Status<select name="status">${Object.entries(KS).map(([k, v]) => `<option value="${k}" ${(c.status || 'prospek') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label><label class="f">Komisi (%)<input name="commission_pct" inputmode="decimal" value="${esc(c.commission_pct)}"></label></div>
+  <div class="form2"><label class="f">Jenis<select name="kind"><option value="">— belum dikelompokkan —</option><option value="kol" ${c.kind === 'kol' ? 'selected' : ''}>KOL / influencer</option><option value="afiliasi" ${c.kind === 'afiliasi' ? 'selected' : ''}>Afiliasi</option><option value="ugc" ${c.kind === 'ugc' ? 'selected' : ''}>UGC (pembuat konten)</option></select></label><label class="f">Tarif per video (Rp)<input name="rate_card" inputmode="numeric" value="${esc(c.rate_card)}"></label></div>
+  <div class="form2"><label class="f">Tautan profil<input name="profile_url" placeholder="https://www.tiktok.com/@..." value="${esc(c.profile_url)}"></label><label class="f">Alamat kirim sampel<input name="address" value="${esc(c.address)}"></label></div>
   <label class="f">Bidang<input name="niche" placeholder="Contoh: fashion muslim" value="${esc(c.niche)}"></label><label class="f">Catatan<textarea name="notes" style="min-height:70px;font-family:inherit">${esc(c.notes)}</textarea></label>
   <div class="actions">${c.id ? '<button type="button" class="btn danger" data-delcr>Hapus</button>' : ''}<button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div></form>`);
 }
@@ -58,10 +65,12 @@ async function creatorDetail(id) {
 }
 async function sampleModal() {
   if (!prodList.length) prodList = await api('/api/products-list');
+  window.__camps = await api('/api/kampanye' + qs()).catch(() => []);
   openModal(`<h2>Catat kirim sampel</h2><form id="smForm"><label class="f">Kreator<select name="creator_id" required>${cr.rows.filter(r => r.status !== 'berhenti').map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
   <div class="form2"><label class="f">Produk<select name="sku" id="smSku">${prodList.map(p => `<option value="${esc(p.sku)}" data-name="${esc(p.name)}">${esc(p.name)}</option>`).join('')}</select></label><label class="f">Jumlah<input name="qty" type="number" min="1" value="1"></label></div>
   <div class="form2"><label class="f">Dari toko<select name="shop_id"><option value="">-</option>${S.shops.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label><label class="f">Tanggal kirim<input type="date" name="sent_day" value="${S.me.today}"></label></div>
-  <p class="mut small" style="margin:0">Modal sampel dihitung otomatis dari modal (HPP) produk × jumlah.</p><div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div></form>`);
+  <div class="form2"><label class="f">Ongkir kirim (Rp)<input name="ship_cost" inputmode="numeric" placeholder="0"></label><label class="f">Kampanye<select name="campaign_id"><option value="">— tanpa kampanye —</option>${(window.__camps || []).map(k => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}</select></label></div>
+  <p class="mut small" style="margin:0">Modal sampel dihitung otomatis dari modal (HPP) produk × jumlah; ongkir ditambahkan ke biaya kreator.</p><div class="actions"><button type="button" class="btn" data-close>Batal</button><button class="btn primary">Simpan</button></div></form>`);
 }
 function affiliateModal() {
   openModal(`<h2>Impor data afiliasi</h2><p class="mut small">Agar penjualan tercatat ke kreator yang benar. Ekspor dari Affiliate Center lalu tempel di sini. Kolom yang dikenali: <code>no_pesanan</code>, <code>kreator</code>, <code>komisi</code>.</p>
@@ -84,6 +93,7 @@ document.addEventListener('change', async e => {
   const t = e.target;
   try {
     if (t.id === 'kst') { kst.status = t.value; return kreatorBody(); }
+    if (t.id === 'kkind') { kst.kind = t.value; return kreatorBody(); }
     if (t.dataset.crstatus) { await api('/api/creators/' + t.dataset.crstatus, { method: 'PUT', body: { status: t.value } }); toast('Status diperbarui'); }
     if (t.dataset.sample) { await api('/api/samples/' + t.dataset.sample, { method: 'PUT', body: { status: t.value } }); toast('Status sampel diperbarui'); }
     if (t.dataset.url) { await api('/api/samples/' + t.dataset.url, { method: 'PUT', body: { post_url: t.value } }); toast('Link disimpan'); }

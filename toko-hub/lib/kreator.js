@@ -196,7 +196,7 @@ export async function laporanKreator(f, type, anchor, { money = true } = {}) {
   const P = periodeOf(type, anchor), [cur, prev, perf, perfPrev, vids, pipe] = await Promise.all([
     ringkasPeriode(f, P.from, P.end, money), ringkasPeriode(f, P.pFrom, P.pTo, money),
     performaKreator(f, P.from, P.end, { money }), performaKreator(f, P.pFrom, P.pTo, { money }),
-    laporanVideo(f, P.from, P.end, { money, limit: 8 }), pipelineKreator(),
+    laporanVideo(f, P.from, P.end, { money, limit: 100000 }), pipelineKreator(),
   ]);
   const prevBy = new Map(perfPrev.map(x => [x.id, x]));
   const top = [...perf].filter(x => x.omzet > 0).sort((a, b) => b.omzet - a.omzet).slice(0, 5).map(x => ({ id: x.id, name: x.name, handle: x.handle, omzet: x.omzet, pesanan: x.pesanan, komisi: x.komisi, untung: x.untung, video: x.video, sebelumnya: prevBy.get(x.id)?.omzet || 0 }));

@@ -5,7 +5,7 @@ export function sumberNote(jenis) {
   const tk = S.shops.some(x => x.platform === 'tiktok' && !x.demo), sp = S.shops.some(x => x.platform === 'shopee' && !x.demo), n = [];
   if (demo && real) n.push('<b>Data contoh masih ikut terhitung</b> di halaman ini. Hapus lewat Toko, tombol "Hapus data contoh".');
   if (jenis === 'iklan') { if (tk) n.push('TikTok Shop: biaya iklan <b>tidak</b> tersinkron lewat API toko (API iklannya terpisah). Isi lewat "Catat biaya iklan" atau impor di bawah.'); if (sp) n.push('Shopee: dari file Penghasilan hanya terbaca <b>isi saldo iklan otomatis</b>. Biaya iklan lengkap perlu laporan Shopee Ads (impor) atau API iklan.'); }
-  if (jenis === 'kreator') { if (tk) n.push('TikTok Shop: nama kreator <b>belum</b> terbaca otomatis. Tambahkan manual, atau impor data afiliasi dari Affiliate Center.'); if (sp) n.push('Shopee: komisi afiliasi (AMS) terbaca per pesanan, tetapi file tidak memuat nama kreatornya.'); }
+  if (jenis === 'kreator') { if (tk) n.push('TikTok Shop: nama kreator dan komisi terbaca <b>otomatis</b> dari pesanan afiliasi setiap sinkron. Kreator yang belum muncul biasanya belum punya pesanan afiliasi; cek Catatan koneksi di menu Toko bila ada yang janggal.'); if (sp) n.push('Shopee: komisi afiliasi (AMS) terbaca per pesanan, tetapi file tidak memuat nama kreatornya.'); }
   return n.length ? `<div class="note">${ic('info', 16)}<div>${n.join('<br>')}</div></div>` : '';
 }
 const VB = { untung: 'ok', pantau: 'warn', rugi: 'bad' };

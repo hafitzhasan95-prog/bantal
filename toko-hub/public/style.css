@@ -280,3 +280,41 @@ tr.det[hidden]{display:none} tr.det td{background:var(--card2);padding:0}
 #pDay{width:auto;min-width:150px;flex:0 0 auto}
 .ptbl td:nth-child(2){min-width:230px} .ptbl td:nth-child(3){white-space:nowrap} .ptbl td:nth-child(4){white-space:nowrap}
 .mo{display:none} @media (max-width:760px){.mo{display:block}}
+
+/* ---- Kreator: laporan, kampanye, reward, alat ---- */
+.scrolltabs{overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch}
+.scrolltabs button{flex:0 0 auto}
+.pbar{height:6px;border-radius:99px;background:var(--card2);overflow:hidden;margin-top:4px}
+.pbar i{display:block;height:100%;background:var(--up);border-radius:99px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:var(--card2);border:1px solid var(--line);border-radius:99px;padding:3px 11px;font-size:.84rem}
+.card.clickable{cursor:pointer} .card.clickable:hover{border-color:var(--line2)}
+.vlist{margin:0;padding-left:18px;display:grid;gap:4px}
+.hform{display:grid;gap:10px}
+.hform.inline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.hform.inline input,.hform.inline select{width:auto}
+.form3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.form4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.chk{display:grid;gap:2px;border:1px solid var(--line);border-radius:8px;padding:6px}
+.chkrow{display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer}
+.chkrow:hover{background:var(--card2)} .chkrow input{width:auto;margin:0}
+.chkrow span:first-of-type{flex:1}
+.msg{border-top:1px solid var(--line);padding:10px 4px}
+.msg pre{white-space:pre-wrap;word-break:break-word;margin:6px 0;font-family:inherit;background:var(--card2);border-radius:8px;padding:9px 11px;font-size:.9rem}
+.spk{line-height:1.55} .spk h4{margin:14px 0 4px} .spk p{margin:2px 0}
+.spk .sign{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:36px;text-align:center}
+.spk .sign .line{height:64px;border-bottom:1px solid var(--ink);margin:6px 0}
+@media (max-width:700px){.form3,.form4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media print{
+  body.print-page .side,body.print-page .mbar,body.print-page .filters,body.print-page .phead,body.print-page .pdesc,body.print-page .tabs,body.print-page .noprint,body.print-page .toast,body.print-page #warn,body.print-page .grid.g4 ~ .noprint{display:none!important}
+  body.print-spk #app,body.print-spk .toast{display:none!important}
+  body.print-spk .modal{position:static;background:none;padding:0;display:block}
+  body.print-spk .modal-card{border:0;box-shadow:none;max-height:none;overflow:visible;width:100%;padding:0;background:#fff;color:#000}
+  body.print-spk .noprint,body.print-page .noprint{display:none!important}
+  body.print-page .main{margin:0;padding:0}
+}
+.reko{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;align-items:start;padding:10px 4px;border-top:1px solid var(--line)}
+.rows .reko:first-child{border-top:0} .reko b{font-size:.9rem;font-weight:550;display:block}
+.lrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
+.rows .lrow:first-child{border-top:0} .lrow:hover{background:var(--card2)}
+select[data-hchg=stage]{min-width:150px}

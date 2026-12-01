@@ -87,6 +87,26 @@ Tiap sinkron TikTok juga menarik **pesanan afiliasi** (`POST /affiliate_seller/2
 
 GMV TikTok dan omzet bersih di aplikasi bisa berbeda (omzet bersih dihitung setelah semua diskon dan tanpa pesanan batal); di toko pertama yang diuji selisihnya 10-25%.
 
+## Kreator: laporan, video, kampanye, reward, alat
+
+Menu **Kreator** punya tujuh tab:
+
+- **Laporan**: mingguan (Senin–Minggu) atau bulanan, dibandingkan dengan periode sebelumnya (bila periode berjalan, dibandingkan dengan jumlah hari yang sama). Memuat omzet, komisi, untung, kreator teratas, yang naik/turun, video teratas, progres kerja sama, dan **saran**. Saran dibuat dari **aturan tetap** atas data tokomu (bukan AI); tiap saran menyebut angka dasarnya. Tombol cetak menyimpan PDF.
+- **Kreator**: daftar, status kerja sama, jenis (KOL / afiliasi / UGC), tarif per video, alamat kirim sampel. Kelompok nano/mikro/makro/mega dihitung dari pengikut (pembagian umum, bukan standar TikTok).
+- **Video**: omzet/pesanan per video (pesanan afiliasi dicocokkan lewat id konten) bersama tayangan, CTR, dan keterlibatan dari analitik TikTok (30 hari terakhir saat sinkron). Keterlibatan butuh satu panggilan per video, jadi diambil bertahap (40 video per sinkron, GMV terbesar dulu).
+- **Kampanye**: kelompok kreator + tanggal + fee + target + anggaran. Penjualan = pesanan afiliasi kreator kampanye pada tanggal kampanye (semua produk). Biaya = fee + modal sampel + ongkir + komisi; ROAS = omzet ÷ biaya; untung bersih = untung (rumus yang sama dengan halaman Pesanan) − fee − sampel. Ada laporan keberhasilan, peringatan kreator yang ada di dua kampanye yang beririsan (penjualannya bisa terhitung dua kali), dan ekspor CSV (kreator, pesanan, posting).
+- **Sampel**: ditambah ongkir kirim dan kampanye.
+- **Reward**: aturan tingkat omzet (bonus tetap + persen), bonus per video yang berjualan, syarat minimal video, batas maksimal; hitungan per bulan; catat pembayaran. Aturan awalnya **kosong** (kamu yang menentukan).
+- **Alat**: hitung engagement, cek tarif (ratecard), catat posting dari tautan, broadcast WhatsApp dengan template + variabel, dan SPK yang bisa dicetak.
+
+Batasan yang perlu diketahui:
+
+- Untung kreator hanya tampil bila modal (HPP) produk sudah diisi, dan hanya untuk peran dengan izin keuangan (Staf Kreator tidak melihat untung/modal/margin).
+- Tautan postingan: tautan lengkap `…/@akun/video/…` dicocokkan ke analitik toko; tautan pendek (vt./vm.tiktok.com) dicoba dibuka dari server dan bisa gagal. Video yang belum ada di analitik toko harus diisi manual.
+- Broadcast hanya **menyiapkan pesan dan tautan WhatsApp**; kamu menekan kirim sendiri. Pengiriman massal otomatis butuh WhatsApp Business API (berbayar, perlu persetujuan Meta) dan belum tersambung.
+- SPK adalah template umum, **bukan nasihat hukum**; tinjau oleh orang yang berwenang sebelum dipakai.
+- Pencarian kreator di marketplace TikTok, pengajuan sampel TikTok, dan data live belum tersambung: endpoint-nya ditolak TikTok untuk semua versi yang dicoba (kemungkinan butuh izin API tambahan di Partner Center).
+
 ## Diagnostik pengembang (mati bawaan)
 
 `POST /api/diag/tiktok` dan `POST /api/diag/laporan` hanya ada bila `DIAG_TOKEN` (>= 32 karakter) diisi di Environment Variables, dan wajib header `x-diag-token`. Hanya-baca: endpoint TikTok dibatasi daftar putih, yang dikembalikan hanya bentuk respons / angka (tanpa nama, alamat, ID, atau kode pembeli). Hapus variabelnya untuk mematikan. Lihat `lib/diag.js`.
