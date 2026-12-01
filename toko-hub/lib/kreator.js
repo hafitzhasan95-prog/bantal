@@ -188,7 +188,7 @@ async function ringkasPeriode(f, from, to, money) {
   // Kreator baru: yang dicatat manual dihitung dari tanggal dibuat; yang dibuat otomatis dari TikTok dihitung dari hari pertama ia punya pesanan, dan hanya bila
   // hari itu lebih dari 30 hari setelah data pesanan paling awal (sebelum itu tidak bisa dibedakan dari kreator lama).
   const minNew = dataStart && dataStart.d ? addDays(dataStart.d, 30) : '9999-12-31';
-  const [manual, auto] = await Promise.all([db.get("SELECT COUNT(*)::int AS n FROM creators WHERE COALESCE(source,'manual') <> 'tiktok' AND created_at BETWEEN ? AND ?", [from, to]),
+  const [manual, auto] = await Promise.all([db.get("SELECT COUNT(*)::int AS n FROM creators WHERE demo=0 AND COALESCE(source,'manual') <> 'tiktok' AND created_at BETWEEN ? AND ?", [from, to]),
     db.get(`SELECT COUNT(*)::int AS n FROM (SELECT creator_id, MIN(day) AS d FROM orders WHERE shop_id IN ${L} AND creator_id IS NOT NULL AND status != 'batal' AND COALESCE(pstatus,'X') <> 'UNPAID' AND COALESCE(is_sample,0)=0 GROUP BY creator_id) f JOIN creators c ON c.id=f.creator_id
       WHERE c.source='tiktok' AND f.d BETWEEN ? AND ? AND f.d > ?`, [from, to, minNew])]);
   const a = sumEc(rows), byC = new Map(); for (const r of rows) byC.set(r.o.creator_id, (byC.get(r.o.creator_id) || 0) + r.e.revenue);
