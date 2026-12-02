@@ -38,7 +38,8 @@ const ok = (name, fn) => Promise.resolve().then(fn).then(() => console.log('  âœ
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, ms = 9000) => { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('waktu habis menunggu kondisi'); await sleep(200); } };
 const dbOrders = async () => (await tdb.query('SELECT order_no, ordered_at FROM orders ORDER BY order_no')).rows;
-const hook = (body, extra = {}) => get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: typeof body === 'string' ? body : JSON.stringify(body), ...extra });
+const signed = b => crypto.createHmac('sha256', SECRET).update(KEY + b).digest('hex');   // seperti TikTok: HMAC-SHA256(app secret, app key + isi)
+const hook = (body, extra = {}) => { const b = typeof body === 'string' ? body : JSON.stringify(body); return get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: b, ...extra, headers: { authorization: signed(b), ...(extra.headers || {}) } }); };
 let srv2, srv3;
 try {
   console.log('Pesanan realtime & webhook TikTok (server TikTok palsu)');
@@ -69,7 +70,14 @@ try {
     const r = await hook({ type: 1, shop_id: 'S1', data: { order_id: 'TT-PALSU', order_status: 'COMPLETED', amount: 99999999 } }, { headers: { authorization: 'tanda-tangan-ngawur' } });
     assert.equal(r.s, 200); await sleep(1500);
     const o = await dbOrders(); assert.equal(o.length, before); assert.ok(!o.some(x => x.order_no === 'TT-PALSU'));
-    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='tiktok_webhook_sig'")).rows[0].value, 'beda', 'tanda tangan ngawur harus tercatat "beda"');
+    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='tiktok_webhook_sig'")).rows[0].value, 'cocok', 'tanda tangan ngawur tidak boleh mengubah catatan webhook yang sah');
+  });
+  await ok('webhook tanpa tanda tangan, salah, atau untuk isi lain DIABAIKAN (tidak memicu penyegaran dan tidak mengubah catatan); yang sah memicu', async () => {
+    orders.push(mk('TT-A9', 6, 1, 33000)); const b = JSON.stringify({ type: 1, shop_id: 'S1', data: { order_id: 'TT-A9' } });
+    const last = async () => (await tdb.query("SELECT value FROM settings WHERE k='tiktok_webhook_last'")).rows[0]?.value, before = await last();
+    for (const h of [{}, { authorization: 'salah' }, { authorization: signed(b + ' ') }, { authorization: signed(b).toUpperCase() }]) assert.equal((await get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: b, headers: h })).s, 200, 'tetap dijawab 200 supaya TikTok tidak mencoba ulang');
+    await sleep(1500); assert.ok(!(await dbOrders()).some(o => o.order_no === 'TT-A9'), 'webhook tak sah tidak boleh memicu penyegaran'); assert.equal(await last(), before);
+    assert.equal((await hook(b)).s, 200); await until(async () => (await dbOrders()).some(o => o.order_no === 'TT-A9'));
   });
   await ok('badan bukan JSON / kosong tetap dijawab 200 (tidak ada galat 500 untuk TikTok)', async () => { assert.equal((await hook('halo bukan json')).s, 200); assert.equal((await hook('')).s, 200); assert.equal((await hook('[1,2,3]')).s, 200); });
   await ok('GET ke webhook ditolak 405', async () => assert.equal((await get('/api/webhook/tiktok', { cookie: false })).s, 405));
@@ -114,7 +122,7 @@ try {
     assert.deepEqual(src, { '@autoku': 'tiktok', '@manualku': 'manual', '@manualaktif': 'manual' }, 'kreator otomatis lama ditandai tiktok; yang punya isian manual atau belum aktif tetap manual');
   });
   await ok('setelah migrasi, penyegaran cepat mengisi ordered_at pada pesanan lama (data yang sudah ada tidak perlu diimpor ulang)', async () => {
-    await get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: JSON.stringify({ type: 1, shop_id: 'S1' }) }, srv3.base);   // srv pertama sudah dimatikan
+    { const b = JSON.stringify({ type: 1, shop_id: 'S1' }); await get('/api/webhook/tiktok', { method: 'POST', cookie: false, body: b, headers: { authorization: signed(b) } }, srv3.base); }   // srv pertama sudah dimatikan
     await until(async () => (await tdb.query('SELECT 1 FROM orders WHERE ordered_at IS NOT NULL')).rowCount >= 1);
   });
 } finally { await srv.stop(); if (srv2) await srv2.stop(); if (srv3) await srv3.stop(); mock.close(); await tdb.drop(); }

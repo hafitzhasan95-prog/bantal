@@ -118,6 +118,7 @@ const ms = s => (s ? Date.parse(s) || 0 : 0);
 // datanya diambil ulang dari API TikTok memakai token toko kita sendiri, jadi webhook palsu tidak bisa menyuntikkan pesanan.
 // Tanda tangan (CEK: dugaan Authorization = HMAC-SHA256(app_secret, app_key + badan), belum diverifikasi dengan webhook asli) hanya DICATAT, belum dipakai menolak.
 // Penyegarannya dibatasi di sync.js (refreshRecent), jadi banjir permintaan tidak membanjiri API TikTok.
+const tiktokWebhookWarn = {};   // membatasi peringatan di log (maks. 1 per menit per instance)
 async function tiktokWebhook(req, res) {
   if (req.method !== 'POST') return send(res, 405, { error: 'Gunakan POST.' }, { allow: 'POST' });
   let raw; try { raw = await readRaw(req, 256e3, 'Data terlalu besar'); } catch (e) { return send(res, e.status || 400, { error: e.message }); }
@@ -125,10 +126,13 @@ async function tiktokWebhook(req, res) {
   if (!j || typeof j !== 'object' || Array.isArray(j)) j = {};
   send(res, 200, { ok: true });
   bg((async () => {
+    // Tanda tangan WAJIB cocok: HMAC-SHA256(app secret, app key + isi) di header Authorization (terverifikasi pada lalu lintas webhook nyata: "cocok").
+    // Yang tidak cocok / tanpa tanda tangan diabaikan sama sekali (tetap dijawab 200 supaya TikTok tidak mencoba ulang atau menonaktifkan webhook);
+    // sinkron per jam dan penyegaran saat halaman dibuka tetap menjadi cadangan.
     const hdr = String(req.headers.authorization || '').trim();
-    let sig = 'tanpa-header';
-    if (hdr && cfg.tiktok.appSecret) sig = sameStr(hdr, crypto.createHmac('sha256', cfg.tiktok.appSecret).update(cfg.tiktok.appKey + raw.toString('utf8')).digest('hex')) ? 'cocok' : 'beda';
-    const prev = await getSetting('tiktok_webhook_last');
+    const sigOk = !!(hdr && cfg.tiktok.appSecret && cfg.tiktok.appKey && sameStr(hdr, crypto.createHmac('sha256', cfg.tiktok.appSecret).update(cfg.tiktok.appKey + raw.toString('utf8')).digest('hex')));
+    if (!sigOk) { if (Date.now() - (tiktokWebhookWarn.t || 0) > 60e3) { tiktokWebhookWarn.t = Date.now(); console.warn(`webhook TikTok diabaikan: tanda tangan ${hdr ? 'tidak cocok' : 'tidak ada'}`); } return; }
+    const sig = 'cocok', prev = await getSetting('tiktok_webhook_last');
     await Promise.all([setSetting('tiktok_webhook_last', new Date().toISOString()), setSetting('tiktok_webhook_sig', sig)]);
     // Catatan koneksi hanya 60 baris: catat bila sudah lama sepi saja, jangan dibanjiri tiap perubahan status pesanan.
     if (!prev || Date.now() - ms(prev) > 30 * 60e3) await logEvent('tiktok', 'webhook diterima', true, `tipe=${String(j.type ?? '?').slice(0, 20)} toko=${String(j.shop_id ?? '?').slice(0, 30)} tanda-tangan=${sig}`);

@@ -101,7 +101,7 @@ Satu definisi **penjualan**: pesanan yang bukan sampel, bukan dibatalkan, dan bu
 - Header di semua respons (`lib/security.js`, dicocokkan dengan `vercel.json` oleh tes): CSP ketat (`default-src 'none'`, tanpa skrip/gaya sebaris, tanpa sumber luar, tidak bisa dibingkai, tanpa `<base>`/`<object>`), HSTS, Permissions-Policy, COOP/CORP, `X-Content-Type-Options`, `X-Frame-Options`, `noindex`.
 - Permintaan ubah-data yang ditandai peramban sebagai lintas-situs (`Sec-Fetch-Site`) atau berasal dari Origin lain ditolak; cookie sesi `HttpOnly`, `SameSite=Lax`, `Secure` di HTTPS.
 - Semua rute butuh login dan izin sesuai peran (rute tidak dikenal = paling ketat); rute diagnostik tidak ada kecuali `DIAG_TOKEN` diisi. Dependensi: `npm audit` bersih (override `zod`).
-- Webhook TikTok hanya isyarat "ada yang berubah": isinya tidak dipercaya dan data diambil ulang dari API TikTok memakai token toko.
+- Webhook TikTok **wajib bertanda tangan** (HMAC-SHA256 dengan app secret atas app key + isi, header `Authorization`; terverifikasi pada lalu lintas nyata). Yang tanpa/salah tanda tangan diabaikan (tetap dijawab 200). Isinya pun tidak dipercaya: ia hanya isyarat "ada yang berubah", dan data diambil ulang dari API TikTok memakai token toko.
 
 ## Kreator: laporan, video, kampanye, reward, alat
 

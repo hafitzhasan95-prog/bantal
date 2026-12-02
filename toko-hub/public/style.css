@@ -295,7 +295,7 @@ tr.det[hidden]{display:none} tr.det td{background:var(--card2);padding:0}
 .hform.inline input,.hform.inline select{width:auto}
 .form3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .form4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-.chk{display:grid;gap:2px;border:1px solid var(--line);border-radius:8px;padding:6px}
+.chklist{display:grid;gap:2px;border:1px solid var(--line);border-radius:8px;padding:6px}
 .chkrow{display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer}
 .chkrow:hover{background:var(--card2)} .chkrow input{width:auto;margin:0}
 .chkrow span:first-of-type{flex:1}
@@ -315,8 +315,8 @@ tr.det[hidden]{display:none} tr.det td{background:var(--card2);padding:0}
 }
 .reko{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;align-items:start;padding:10px 4px;border-top:1px solid var(--line)}
 .rows .reko:first-child{border-top:0} .reko b{font-size:.9rem;font-weight:550;display:block}
-.lrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
-.rows .lrow:first-child{border-top:0} .lrow:hover{background:var(--card2)}
+.krow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
+.rows .krow:first-child{border-top:0} .krow:hover{background:var(--card2)}
 select[data-hchg=stage]{min-width:150px}
 .sub.mo{display:none} @media (max-width:760px){.sub.mo{display:block}}
 /* ---- Rincian "Cocok dengan TikTok" ---- */

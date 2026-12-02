@@ -66,7 +66,7 @@ async function tabLaporan(el) {
   <div class="card"><div class="chips">${stat('prospek', 'Calon')}${stat('dihubungi', 'Dihubungi')}${stat('sampel_dikirim', 'Sampel dikirim')}${stat('sudah_posting', 'Sudah posting')}${stat('aktif', 'Aktif jualan')}${stat('berhenti', 'Berhenti')}</div>
     ${r.pipeline.sampelMenunggu.length ? `<h4 style="margin:14px 0 6px">Sampel menunggu posting</h4><div class="rows">${r.pipeline.sampelMenunggu.slice(0, 10).map(x => `<div class="row3"><div class="rn"><b>${esc(x.name)}</b><span class="sub">${esc(x.product_name || '')}</span></div><div class="rv"><span class="${x.hari > 14 ? 'down' : ''}">${x.hari} hari</span></div><div></div></div>`).join('')}</div>` : ''}
     ${r.pipeline.perluDihubungi.length ? `<h4 style="margin:14px 0 6px">Calon yang belum dihubungi ≥ 7 hari</h4><div class="rows">${r.pipeline.perluDihubungi.slice(0, 10).map(x => `<div class="row3"><div class="rn"><b>${esc(x.name)}</b><span class="sub">${esc(x.handle || '')}</span></div><div class="rv">${x.hari} hari</div><div></div></div>`).join('')}</div>` : ''}</div>
-  ${r.kampanye.length ? `<div class="sech"><h2>Kampanye pada periode ini</h2></div><div class="card"><div class="rows">${r.kampanye.map(c => `<div class="lrow" data-h="camp-open" data-id="${c.id}"><div><b>${esc(c.name)}</b><span class="sub">${c.start_day ? tgl(c.start_day) : '…'} s/d ${c.end_day ? tgl(c.end_day) : '…'}</span></div>${badge(c.status, c.status === 'berjalan' ? 'ok' : '')}</div>`).join('')}</div></div>` : ''}
+  ${r.kampanye.length ? `<div class="sech"><h2>Kampanye pada periode ini</h2></div><div class="card"><div class="rows">${r.kampanye.map(c => `<div class="krow" data-h="camp-open" data-id="${c.id}"><div><b>${esc(c.name)}</b><span class="sub">${c.start_day ? tgl(c.start_day) : '…'} s/d ${c.end_day ? tgl(c.end_day) : '…'}</span></div>${badge(c.status, c.status === 'berjalan' ? 'ok' : '')}</div>`).join('')}</div></div>` : ''}
   ${r.catatan.map(note).join('')}`;
 }
 
@@ -194,7 +194,7 @@ async function alatBc(el) {
     ${fld('Kampanye (mengisi nama, tanggal, komisi)', sel('campaign_id', campOpts('— tanpa kampanye —'), ''))}
     <div class="form2">${fld('{produk}', inp('produk', { ph: 'Nama produk' }))}${fld('{link}', inp('link', { ph: 'https://…' }))}</div>${fld('{pengirim}', inp('pengirim', { ph: 'Nama Anda' }))}
     <div class="mut small">Penerima (hanya yang punya nomor WhatsApp bisa dikirimi):</div>
-    <div class="chk" style="max-height:200px;overflow:auto">${cr.map(c => `<label class="chkrow"><input type="checkbox" name="cr" value="${c.id}"><span>${esc(c.name)} <span class="mut small">${esc(c.handle || '')}</span></span>${c.contact ? '' : badge('tanpa nomor', 'warn')}</label>`).join('') || '<div class="mut small">Belum ada kreator.</div>'}</div>
+    <div class="chklist" style="max-height:200px;overflow:auto">${cr.map(c => `<label class="chkrow"><input type="checkbox" name="cr" value="${c.id}"><span>${esc(c.name)} <span class="mut small">${esc(c.handle || '')}</span></span>${c.contact ? '' : badge('tanpa nomor', 'warn')}</label>`).join('') || '<div class="mut small">Belum ada kreator.</div>'}</div>
     <div class="actions"><button class="btn primary">Siapkan pesan</button></div></form></div></div>
   <div id="bcOut"></div>`;
 }
