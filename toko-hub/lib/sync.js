@@ -149,17 +149,18 @@ async function syncVideos(shop, t) {
   }
 }
 
-export async function syncShop(shop) {
+// deep = jendela pesanan 35 hari (menangkap perubahan status/pencairan pesanan lama); sinkron per jam hanya 14 hari supaya jauh dari batas waktu fungsi dan hemat panggilan API. Sinkron pertama selalu 90 hari.
+export async function syncShop(shop, { deep = true } = {}) {
   if (shop.demo) return { ok: true, skipped: 'demo' };
   const c = conn[shop.platform];
   try {
     const t = await freshToken(shop, c);
-    const first = !shop.last_sync;
-    const data = await c.fetchAll(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, addDays(today(), first ? -90 : -35), today());
+    const first = !shop.last_sync; let win;
+    const data = await c.fetchAll(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, addDays(today(), win = first ? -90 : deep ? -35 : -14), today());
     await persist(shop.id, data);
     if (data.orders.length > 200) await analyzeTables('orders', 'order_items', 'products');
     await db.run('UPDATE shops SET last_sync=?, last_error=? WHERE id=?', [new Date().toISOString(), data.warning || null, shop.id]);
-    await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk` + (data.warning ? ' | catatan: ' + data.warning : ''));
+    await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk, jendela ${-win} hari` + (data.warning ? ' | catatan: ' + data.warning : ''));
     const afiliasi = shop.platform === 'tiktok' ? await syncAffiliate(shop, t) : undefined;   // tidak pernah melempar galat
     const analitik = shop.platform === 'tiktok' ? await syncShopDaily(shop, t) : undefined;   // idem
     const video = shop.platform === 'tiktok' ? await syncVideos(shop, t) : undefined;   // idem
@@ -171,11 +172,11 @@ export async function syncShop(shop) {
   }
 }
 
-export async function syncAll() {
+export async function syncAll({ deep = true } = {}) {
   if (!(await acquireLock('sync', LOCK_TTL))) return [{ ok: false, error: 'Sinkronisasi sedang berjalan' }];
   try {
     const res = [];
-    for (const s of await db.all('SELECT * FROM shops WHERE demo=0 ORDER BY id')) res.push({ shop: s.name, ...(await syncShop(s)) });
+    for (const s of await db.all('SELECT * FROM shops WHERE demo=0 ORDER BY id')) res.push({ shop: s.name, ...(await syncShop(s, { deep })) });
     return res;
   } finally { await releaseLock('sync'); }
 }
@@ -244,6 +245,23 @@ export async function tiktokAccess(shopId) {
   const s = shopId ? await db.get("SELECT * FROM shops WHERE id=? AND demo=0 AND platform='tiktok'", [shopId]) : await db.get("SELECT * FROM shops WHERE demo=0 AND platform='tiktok' ORDER BY id LIMIT 1");
   if (!s) throw new Error('Belum ada toko TikTok.');
   return { t: await freshToken(s, tiktok), shop: { ...s, extra: JSON.parse(s.extra || '{}') } };
+}
+
+// Pengecekan langsung ke TikTok untuk satu hari: membandingkan jumlah & status pesanan di TikTok dengan database, lalu MEMPERBARUI database dari TikTok.
+// Hanya angka yang dikembalikan. Dibatasi satu pengecekan per 15 detik.
+export async function cekPesananTikTok(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day || '')) day = today();
+  if (!(await acquireLock('cek-pesanan', 15000))) return { ok: false, error: 'Pengecekan sebelumnya masih berjalan. Coba lagi beberapa detik lagi.' };
+  try {
+    const { t, shop } = await tiktokAccess(), before = await db.all('SELECT order_no, pstatus FROM orders WHERE shop_id=? AND day=?', [shop.id, day]);
+    const data = await tiktok.fetchAll(t, shop, day, day, { ordersOnly: true }), tt = new Map(data.orders.map(o => [o.order_no, o.pstatus || null])), app = new Map(before.map(r => [r.order_no, r.pstatus || null]));
+    const cnt = m => { const o = {}; for (const v of m.values()) o[v || 'LAINNYA'] = (o[v || 'LAINNYA'] || 0) + 1; return o; };
+    let hilang = 0, kelebihan = 0, statusBeda = 0;
+    for (const [k, v] of tt) { if (!app.has(k)) hilang++; else if (app.get(k) !== v) statusBeda++; }
+    for (const k of app.keys()) if (!tt.has(k)) kelebihan++;
+    await persist(shop.id, data);
+    return { ok: true, day, tiktok: { semua: tt.size, perStatus: cnt(tt) }, aplikasi: { semua: app.size, perStatus: cnt(app) }, hilang, kelebihan, statusBeda, cocok: !hilang && !kelebihan && !statusBeda, diperbarui: hilang + statusBeda, waktu: new Date().toISOString() };
+  } finally { await releaseLock('cek-pesanan'); }
 }
 
 export const isConfigured = { tiktok: tiktok.configured, shopee: shopee.configured };

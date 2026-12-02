@@ -7,12 +7,13 @@
 //                        (persen biaya di luar ongkir & komisi kreator, dan ongkir rata-rata per pesanan) + komisi kreator yang diketahui dari data afiliasi.
 //   tanpa modal (HPP)  : untung tidak dihitung (bukan ditebak) dan diberi tahu.
 import { db, getSetting } from './db.js';
-import { shopIds, inList } from './analytics.js';
+import { shopIds, inList, SELL } from './analytics.js';
 import { today, addDays } from './dates.js';
 
 const CAT = { UNPAID: 'belumDibayar', AWAITING_SHIPMENT: 'belumDiproses', ON_HOLD: 'belumDiproses', PARTIALLY_SHIPPING: 'diproses', AWAITING_COLLECTION: 'diproses', IN_TRANSIT: 'diproses', DELIVERED: 'diproses', COMPLETED: 'diproses', CANCELLED: 'batal' };
 const LEGACY = { batal: 'batal', proses: 'belumDiproses', dikirim: 'diproses', selesai: 'diproses' };   // baris lama / impor Shopee yang belum punya status asli
 export const catOf = o => CAT[String(o.pstatus || '').toUpperCase()] || LEGACY[o.status] || 'belumDiproses';
+const LEGACY_PS = { batal: 'CANCELLED', proses: 'AWAITING_SHIPMENT', dikirim: 'IN_TRANSIT', selesai: 'COMPLETED' };   // untuk data tanpa status asli (impor file)
 const PIHAK = { BUYER: 'Pembeli', SELLER: 'Penjual', SYSTEM: 'Platform / sistem' };
 const pihakOf = c => PIHAK[String(c || '').toUpperCase()] || 'Tidak diketahui';
 const R = v => (v == null ? null : Math.round(v));
@@ -21,7 +22,7 @@ const hashShort = h => String(h || '').slice(0, 6);
 export async function feeRates(L, day) {
   const r = await db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS rev, COALESCE(SUM(fee_total),0) AS fee,
       COALESCE(SUM((fee_json::json->>'komisi_afiliasi')::float8),0) AS aff, COALESCE(SUM((fee_json::json->>'ongkir')::float8),0) AS ship
-    FROM orders WHERE shop_id IN ${L} AND fee_total IS NOT NULL AND fee_json IS NOT NULL AND status!='batal' AND COALESCE(is_sample,0)=0 AND gross > 0 AND day BETWEEN ? AND ?`, [addDays(day, -60), day]);
+    FROM orders WHERE shop_id IN ${L} AND fee_total IS NOT NULL AND fee_json IS NOT NULL AND ${SELL()} AND gross > 0 AND day BETWEEN ? AND ?`, [addDays(day, -60), day]);
   if (r.n < 20 || r.rev <= 0) return null;   // data pencairan belum cukup untuk memperkirakan biaya
   return { n: r.n, other: (r.fee - r.aff - r.ship) / r.rev, ship: r.ship / r.n };
 }
@@ -64,12 +65,12 @@ export async function pesananReport(f, day) {
     db.all(`SELECT shop_id, sku, hpp FROM products WHERE shop_id IN ${L}`),
     db.all(`SELECT shop_id, COALESCE(MAX(CASE WHEN sku='' THEN spend END), SUM(spend)) AS spend FROM ad_spend WHERE shop_id IN ${L} AND day=? GROUP BY shop_id`, [day]),
     feeRates(L, day),
-    hashes.length ? db.all(`SELECT id, buyer_hash, COALESCE(ordered_at, day) AS t FROM orders WHERE buyer_hash = ANY(?::text[]) AND status!='batal' AND COALESCE(is_sample,0)=0 ORDER BY buyer_hash, COALESCE(ordered_at, day), id`, [hashes]) : [],
+    hashes.length ? db.all(`SELECT id, buyer_hash, COALESCE(ordered_at, day) AS t FROM orders WHERE buyer_hash = ANY(?::text[]) AND ${SELL()} ORDER BY buyer_hash, COALESCE(ordered_at, day), id`, [hashes]) : [],
     db.all(`SELECT buyer_hash, COUNT(*) AS n, COALESCE(SUM(gross),0) AS rev, MIN(day) AS first, MAX(day) AS last FROM orders
-      WHERE shop_id IN ${L} AND buyer_hash IS NOT NULL AND status!='batal' AND COALESCE(is_sample,0)=0 AND day BETWEEN ? AND ? GROUP BY buyer_hash`, [d90, day]),
+      WHERE shop_id IN ${L} AND buyer_hash IS NOT NULL AND ${SELL()} AND day BETWEEN ? AND ? GROUP BY buyer_hash`, [d90, day]),
     db.all(`SELECT o.shop_id, i.sku, MAX(i.name) AS name,
         SUM(CASE WHEN o.day >= ? THEN i.qty ELSE 0 END) AS u7, SUM(CASE WHEN o.day < ? THEN i.qty ELSE 0 END) AS p7, SUM(CASE WHEN o.day >= ? THEN i.qty*i.price ELSE 0 END) AS rev7
-      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ? AND o.status!='batal' AND COALESCE(o.is_sample,0)=0 GROUP BY o.shop_id, i.sku`, [d6, d6, d6, d13, day]),
+      FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ? AND ${SELL('o')} GROUP BY o.shop_id, i.sku`, [d6, d6, d6, d13, day]),
     getSetting('live_refresh'), getSetting('tiktok_webhook_last'),
   ]);
   const hpp = new Map(hppRows.filter(h => h.hpp != null).map(h => [h.shop_id + '|' + h.sku, h.hpp]));
@@ -84,10 +85,11 @@ export async function pesananReport(f, day) {
   const dayRev = new Map(); for (const o of rows) if (selling(o)) dayRev.set(o.shop_id, (dayRev.get(o.shop_id) || 0) + o.gross);
   const adBy = new Map(adRows.map(a => [a.shop_id, a.spend])), ctx = { hpp, rates, ad: o => ({ spend: adBy.get(o.shop_id) || 0, rev: dayRev.get(o.shop_id) || 0 }) };
 
-  const out = [], S = { total: rows.length, belumDibayar: 0, belumDiproses: 0, diproses: 0, batal: 0, sampel: 0, omzet: 0, pesananJual: 0, untung: 0, untungDihitung: 0, untungEstimasi: 0, tanpaModal: 0, tanpaBiaya: 0, iklanTotal: 0 };
-  const batalPihak = new Map(), batalAlasan = new Map(), sumber = { affiliator: { n: 0, omzet: 0 }, lainnya: { n: 0, omzet: 0 } }, pembeli = { baru: 0, repeat: 0, tidakDiketahui: 0 };
+  const out = [], S = { total: rows.length, belumDibayar: 0, belumDiproses: 0, diproses: 0, batal: 0, sampel: 0, sampelAktif: 0, omzet: 0, pesananJual: 0, untung: 0, untungDihitung: 0, untungEstimasi: 0, tanpaModal: 0, tanpaBiaya: 0, iklanTotal: 0 };
+  const perStatus = {}, batalPihak = new Map(), batalAlasan = new Map(), sumber = { affiliator: { n: 0, omzet: 0 }, lainnya: { n: 0, omzet: 0 } }, pembeli = { baru: 0, repeat: 0, tidakDiketahui: 0 };
   for (const o of rows) {
-    const kat = catOf(o); S[kat]++; if (o.is_sample) S.sampel++;
+    const kat = catOf(o); S[kat]++; if (o.is_sample) S.sampel++; if (o.is_sample && kat !== 'batal' && kat !== 'belumDibayar') S.sampelAktif++;   // total = batal + belumDibayar + sampelAktif + pesananJual
+    perStatus[o.pstatus || LEGACY_PS[o.status] || 'LAINNYA'] = (perStatus[o.pstatus || LEGACY_PS[o.status] || 'LAINNYA'] || 0) + 1;
     const its = (itemsBy.get(o.id) || []).map(i => ({ nama: i.name || i.sku, qty: i.qty, harga: i.price, sku: i.sku }));
     const { sell, revenue, qty, noHpp, modal, biaya, rinci, aktual, diterima, iklan, untung, alasanTanpa } = economics(o, its, ctx);
     if (sell) { S.pesananJual++; S.omzet += revenue; S.iklanTotal += iklan; if (noHpp) S.tanpaModal++; if (biaya == null) S.tanpaBiaya++; }
@@ -128,7 +130,7 @@ export async function pesananReport(f, day) {
     batal: { total: S.batal, pihak: [...batalPihak].map(([pihak, jumlah]) => ({ pihak, jumlah })).sort((a, b) => b.jumlah - a.jumlah),
       alasan: [...batalAlasan].map(([k, jumlah]) => { const [pihak, alasan] = k.split('|'); return { pihak, alasan, jumlah }; }).sort((a, b) => b.jumlah - a.jumlah).slice(0, 12) },
     sumber: { affiliator: { n: sumber.affiliator.n, omzet: R(sumber.affiliator.omzet) }, lainnya: { n: sumber.lainnya.n, omzet: R(sumber.lainnya.omzet) } },
-    pembeli: pembeliOut, produk, heroPerluModal: produk.filter(p => p.u7 >= 5).some(p => p.modalKosong), rate: rates ? { n: rates.n, persenBiaya: rates.other, ongkirRata: R(rates.ship) } : null,
+    perStatus, pembeli: pembeliOut, produk, heroPerluModal: produk.filter(p => p.u7 >= 5).some(p => p.modalKosong), rate: rates ? { n: rates.n, persenBiaya: rates.other, ongkirRata: R(rates.ship) } : null,
     pesanan: out, refreshedAt, webhookAt, now: new Date().toISOString(),
   };
 }

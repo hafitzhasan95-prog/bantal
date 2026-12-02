@@ -252,6 +252,10 @@ try {
     assert.equal((await get('/api/kreator/impor-profil', { method: 'POST', body: J({ text: '' }) })).s, 400);
     const pm = await as(await (async () => { const r2 = await get('/api/login', { method: 'POST', body: J({ username: 'baca', password: 'SementaraKuat99Baru1' }) }); return r2.h.get('set-cookie').split(';')[0]; })(), '/api/kreator/impor-profil', { method: 'POST', body: J({ text: csv }) }); assert.equal(pm.s, 403, 'pembaca tidak boleh mengimpor');
   });
+  await ok('perkiraan belum cair memakai rasio pencairan NYATA (uang cair / nilai barang, 60 hari), bukan angka tebakan', async () => {
+    await q("UPDATE orders SET settled=NULL, fee_total=NULL, fee_json=NULL WHERE order_no='O-0'");   // 1 pesanan belum cair; 35 lainnya cair 40.000 dari 50.000
+    const t = (await get('/api/summary')).j.totals; assert.equal(t.belumCairPesanan, 1); assert.ok(Math.abs(t.rasioCair - 0.8) < 1e-9, 'rasio ' + t.rasioCair); assert.equal(t.belumCair, 40000);
+  });
   await ok('SPK dibuat dari data kreator dan kampanye (fee, komisi, jumlah video) dan menolak bila kreator tidak dipilih', async () => {
     await get('/api/spk/pihak1', { method: 'PUT', body: J({ name: 'CV Karya Contoh' }) });
     const s = (await get(`/api/spk?creator=${c0}&campaign=${CAMP}`)).j, t = JSON.stringify(s);

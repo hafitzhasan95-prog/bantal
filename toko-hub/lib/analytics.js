@@ -14,6 +14,9 @@ export async function shopIds(f) {
   return (await db.all(sql, p)).map(r => r.id);
 }
 export const inList = ids => `(${ids.length ? ids.map(Number).join(',') : 0})`;
+// DEFINISI PENJUALAN (satu-satunya, dipakai semua halaman): pesanan yang BUKAN sampel, BUKAN batal, dan BUKAN belum dibayar. Status asli TikTok (pstatus) yang dipakai;
+// untuk data tanpa pstatus (impor file Shopee) dipakai status lama. Pesanan batal setelah dibayar tidak ikut, walau sudah ada transaksi pencairan/refund.
+export const SELL = a => { const x = a ? a + '.' : ''; return `(COALESCE(${x}is_sample,0)=0 AND COALESCE(${x}pstatus, CASE WHEN ${x}status='batal' THEN 'CANCELLED' ELSE 'X' END) NOT IN ('CANCELLED','UNPAID'))`; };
 const pct = (a, b) => (b ? (a - b) / Math.abs(b) : null);
 
 // Biaya iklan per toko per hari: angka tingkat-toko ('' ) bila ada, kalau tidak jumlah per produk
@@ -35,8 +38,8 @@ function sampleCost(ids, from, to, f) {
 export async function core(f, ids) {
   ids ??= await shopIds(f);
   const L = inList(ids), W = [f.from, f.to];
-  const [ord, cair, hpp, ads, ded, sm, pending] = await Promise.all([
-    db.get(`SELECT COALESCE(SUM(gross),0) AS omzet, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND status!='batal'`, W),
+  const [ord, cair, hpp, ads, ded, sm, pending, ratio] = await Promise.all([
+    db.get(`SELECT COALESCE(SUM(gross),0) AS omzet, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND ${SELL()}`, W),
     db.get(`SELECT COALESCE(SUM(settled),0) AS cair, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND settled_day BETWEEN ? AND ?`, W),
     db.get(`SELECT COALESCE(SUM(i.qty*p.hpp),0) AS hpp, COALESCE(SUM(CASE WHEN p.hpp IS NULL THEN i.qty ELSE 0 END),0) AS missing
       FROM orders o JOIN order_items i ON i.order_id=o.id
@@ -45,7 +48,8 @@ export async function core(f, ids) {
     adTotals(ids, f.from, f.to),
     db.get(`SELECT COALESCE(SUM(ad_deduct),0) AS d FROM orders WHERE shop_id IN ${L} AND settled_day BETWEEN ? AND ?`, W),
     sampleCost(ids, f.from, f.to, f),
-    db.get(`SELECT COALESCE(SUM(gross),0) AS g, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND settled IS NULL AND status IN ('dikirim','proses','selesai')`),
+    db.get(`SELECT COALESCE(SUM(gross),0) AS g, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND settled IS NULL AND ${SELL()}`),
+    db.get(`SELECT COALESCE(SUM(settled),0) AS s, COALESCE(SUM(gross),0) AS g, COUNT(*)::int AS n FROM orders WHERE shop_id IN ${L} AND settled IS NOT NULL AND day >= ? AND ${SELL()}`, [addDays(today(), -60)]),
   ]);
   // Isi saldo iklan otomatis (Shopee) sudah dipotong dari uang cair. Biaya iklan yang tampil = yang terbesar antara data iklan dan potongan itu;
   // yang mengurangi laba hanya kelebihannya, supaya tidak terhitung dua kali.
@@ -54,7 +58,8 @@ export async function core(f, ids) {
     omzet: ord.omzet, pesanan: ord.n, cair: cair.cair, pesananCair: cair.n,
     hpp: hpp.hpp, hppKosong: hpp.missing, iklan, iklanOmzet: ads.rev,
     sampel: sm.c, sampelJumlah: sm.n,
-    belumCair: Math.round(pending.g * 0.9), belumCairPesanan: pending.n,   // perkiraan (~90% dari nilai barang)
+    // Perkiraan belum cair = nilai barang x rasio pencairan NYATA 60 hari terakhir (uang cair / nilai barang pesanan yang sudah cair); kosong bila belum ada >= 20 pesanan cair
+    belumCair: ratio.n >= 20 && ratio.g > 0 ? Math.round(pending.g * (ratio.s / ratio.g)) : null, belumCairPesanan: pending.n, rasioCair: ratio.n >= 20 && ratio.g > 0 ? ratio.s / ratio.g : null,
     iklanDipotong: dd, iklanTambahan,
     laba: cair.cair - hpp.hpp - iklanTambahan - sm.c,
     labaTanpaSampel: cair.cair - hpp.hpp - iklanTambahan,
@@ -70,7 +75,7 @@ export async function series(f, ids) {
   const days = eachDay(f.from, f.to);
   const m = Object.fromEntries(days.map(d => [d, { day: d, omzet: 0, cair: 0, hpp: 0, iklan: 0, ded: 0, laba: 0 }]));
   const [omzet, cair, hpp, iklan, ded] = await Promise.all([
-    db.all(`SELECT day, SUM(gross) AS v FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND status!='batal' GROUP BY day`, W),
+    db.all(`SELECT day, SUM(gross) AS v FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND ${SELL()} GROUP BY day`, W),
     db.all(`SELECT settled_day AS day, SUM(settled) AS v FROM orders WHERE shop_id IN ${L} AND settled_day BETWEEN ? AND ? GROUP BY settled_day`, W),
     db.all(`SELECT o.settled_day AS day, SUM(i.qty*COALESCE(p.hpp,0)) AS v FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.shop_id IN ${L} AND o.settled_day BETWEEN ? AND ? GROUP BY o.settled_day`, W),
     db.all(`SELECT day, SUM(spend) AS v FROM (SELECT shop_id, day, COALESCE(MAX(CASE WHEN sku='' THEN spend END), SUM(spend)) AS spend FROM ad_spend WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY shop_id, day) ad GROUP BY day`, W),
@@ -191,9 +196,9 @@ export async function creatorsReport(f) {
   const [base, smpR, allR, perR, un] = await Promise.all([
     db.all('SELECT * FROM creators ORDER BY name'),
     db.all(`SELECT creator_id AS id, COUNT(*) AS n, SUM(cost) AS cost, SUM(CASE WHEN status='sudah_posting' THEN 1 ELSE 0 END) AS posted, SUM(CASE WHEN status='tidak_posting' THEN 1 ELSE 0 END) AS nopost, SUM(CASE WHEN status IN ('dikirim','diterima') THEN 1 ELSE 0 END) AS waiting, MAX(sent_day) AS last_day FROM samples GROUP BY creator_id`),
-    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND status!='batal' AND shop_id IN ${L} GROUP BY creator_id`),
-    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND status!='batal' AND shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY creator_id`, W),
-    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet, COALESCE(SUM(commission),0) AS kom FROM orders WHERE creator_id IS NULL AND commission>0 AND status!='batal' AND shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
+    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} GROUP BY creator_id`),
+    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY creator_id`, W),
+    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet, COALESCE(SUM(commission),0) AS kom FROM orders WHERE creator_id IS NULL AND commission>0 AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
   ]);
   const byId = r => Object.fromEntries(r.map(x => [x.id, x]));
   const smp = byId(smpR), allT = byId(allR), perT = byId(perR);
@@ -227,14 +232,18 @@ export async function creatorsReport(f) {
 export async function liveReport(f) {
   const ids = await shopIds({ platform: f.platform, shop: f.shop }), L = inList(ids), day = today();
   const [tot, st, latest, refreshedAt, webhookAt] = await Promise.all([
-    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet FROM orders WHERE shop_id IN ${L} AND day=? AND status!='batal'`, [day]),
-    db.all(`SELECT status, COUNT(*) AS n FROM orders WHERE shop_id IN ${L} AND day=? GROUP BY status`, [day]),
-    db.all(`SELECT o.order_no, o.day, o.ordered_at, o.status, o.gross, s.name AS shop, s.platform,
+    db.get(`SELECT COUNT(*)::int AS semua, COUNT(*) FILTER (WHERE ${SELL()})::int AS jual, COALESCE(SUM(gross) FILTER (WHERE ${SELL()}),0) AS omzet,
+        COUNT(*) FILTER (WHERE COALESCE(pstatus, CASE WHEN status='batal' THEN 'CANCELLED' ELSE 'X' END)='CANCELLED')::int AS batal,
+        COUNT(*) FILTER (WHERE COALESCE(is_sample,0)=1 AND COALESCE(pstatus,'X') NOT IN ('CANCELLED','UNPAID'))::int AS sampel
+      FROM orders WHERE shop_id IN ${L} AND day=?`, [day]),
+    db.all(`SELECT COALESCE(pstatus, CASE status WHEN 'batal' THEN 'CANCELLED' WHEN 'selesai' THEN 'COMPLETED' WHEN 'dikirim' THEN 'IN_TRANSIT' ELSE 'AWAITING_SHIPMENT' END) AS st, COUNT(*)::int AS n FROM orders WHERE shop_id IN ${L} AND day=? GROUP BY 1`, [day]),
+    db.all(`SELECT o.order_no, o.day, o.ordered_at, o.status, o.pstatus, COALESCE(o.is_sample,0) AS is_sample, o.gross, s.name AS shop, s.platform,
               (SELECT json_agg(json_build_object('name', i.name, 'qty', i.qty) ORDER BY i.id) FROM order_items i WHERE i.order_id=o.id) AS items
             FROM orders o JOIN shops s ON s.id=o.shop_id
             WHERE o.shop_id IN ${L} AND o.day >= ?
             ORDER BY COALESCE(o.ordered_at, o.day) DESC, o.id DESC LIMIT 15`, [addDays(day, -1)]),
     getSetting('live_refresh'), getSetting('tiktok_webhook_last'),
   ]);
-  return { today: day, count: tot.n, omzet: tot.omzet, byStatus: Object.fromEntries(st.map(r => [r.status, r.n])), latest, refreshedAt, webhookAt, now: new Date().toISOString() };
+  // count/omzet = penjualan (definisi SELL); semua/batal/sampel dipakai untuk rekonsiliasi: semua = jumlah pesanan yang juga terlihat di Seller Center TikTok hari itu
+  return { today: day, count: tot.jual, omzet: tot.omzet, semua: tot.semua, batal: tot.batal, sampel: tot.sampel, perStatus: Object.fromEntries(st.map(r => [r.st, r.n])), latest, refreshedAt, webhookAt, now: new Date().toISOString() };
 }

@@ -3,38 +3,38 @@ import { $, $$, S, api, ic, esc, can, saveState, filterHtml, loading, closeModal
 import { showLogin, showMustChange, openAccount, pageTim } from './js/auth.js';
 import { pageHome, startLive, stopLive } from './js/home.js';
 import { pagePesanan, startPesanan, stopPesanan } from './js/pesanan.js';
-import { pageAnalisaHarian } from './js/analisa-harian.js';
+import { pageAnalisaHub, setAnalisaTab } from './js/analisa-hub.js';
 import { pageProduk, prodTable } from './js/produk.js';
 import { pageIklan } from './js/iklan.js';
 import { pageKreator, kreatorBody } from './js/kreator.js';
-import { pageAnalisa } from './js/analisa.js';
 import { pageAlerts } from './js/alerts.js';
 import { pageToko } from './js/toko.js';
 
 const KEU = ['keuangan:lihat'];
 const PAGES = {
-  dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, after: startLive, perm: KEU, group: 'Ringkasan' },
-  pesanan: { label: 'Pesanan', icon: 'cart', fn: pagePesanan, after: startPesanan, perm: KEU, group: 'Ringkasan' },
-  analisaharian: { label: 'Analisa harian', icon: 'chart', fn: pageAnalisaHarian, perm: KEU, group: 'Ringkasan' },
-  analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisa, filter: true, perm: KEU, group: 'Ringkasan' },
-  peringatan: { label: 'Peringatan', icon: 'bell', fn: pageAlerts, perm: KEU, group: 'Ringkasan' },
-  produk: { label: 'Laba produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },
+  dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, after: startLive, perm: KEU, group: 'Utama' },
+  pesanan: { label: 'Pesanan', icon: 'cart', fn: pagePesanan, after: startPesanan, perm: KEU, group: 'Utama' },
+  analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisaHub, perm: KEU, group: 'Utama' },
+  produk: { label: 'Produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },
   iklan: { label: 'Iklan', icon: 'megaphone', fn: pageIklan, filter: true, perm: KEU, group: 'Penjualan' },
   kreator: { label: 'Kreator', icon: 'users', fn: pageKreator, filter: true, after: kreatorBody, perm: ['kreator:lihat'], group: 'Penjualan' },
   toko: { label: 'Toko', icon: 'store', fn: pageToko, perm: ['toko:kelola', 'data:ubah'], group: 'Kelola' },
   tim: { label: 'Tim & keamanan', icon: 'shield', fn: pageTim, perm: ['tim:kelola'], group: 'Kelola' },
+  peringatan: { label: 'Peringatan', icon: 'bell', fn: pageAlerts, perm: KEU, group: 'Utama', hidden: true },   // tidak di menu: ringkasannya ada di Ringkasan ("Perlu ditindaklanjuti")
 };
+const OLD = { analisaharian: 'analisa' };   // tautan lama
 const visible = k => PAGES[k].perm.some(can);
 let alertCount = 0;
 
 function nav(cur) {
   const groups = {};
-  for (const [k, p] of Object.entries(PAGES)) if (visible(k)) (groups[p.group] ||= []).push([k, p]);
-  $('#nav').innerHTML = Object.entries(groups).map(([g, items]) => `<div class="navgrp">${g}</div>${items.map(([k, p]) => `<a href="#/${k}" class="${k === cur ? 'on' : ''}" title="${p.label}">${ic(p.icon, 18)}<span>${p.label}</span>${k === 'peringatan' && alertCount ? `<span class="nb">${alertCount}</span>` : ''}</a>`).join('')}`).join('');
+  for (const [k, p] of Object.entries(PAGES)) if (visible(k) && !p.hidden) (groups[p.group] ||= []).push([k, p]);
+  $('#nav').innerHTML = Object.entries(groups).map(([g, items]) => `<div class="navgrp">${g}</div>${items.map(([k, p]) => `<a href="#/${k}" class="${k === cur ? 'on' : ''}" title="${p.label}">${ic(p.icon, 18)}<span>${p.label}</span>${k === 'dashboard' && alertCount ? `<span class="nb" title="Perlu ditindaklanjuti">${alertCount}</span>` : ''}</a>`).join('')}`).join('');
 }
 async function render() {
   if (!S.user) return;
   let key = (location.hash.replace(/^#\/?/, '').split('?')[0]) || '';
+  if (OLD[key]) { setAnalisaTab('periode'); key = OLD[key]; history.replaceState(null, '', '#/' + key); }
   if (!PAGES[key] || !visible(key)) key = Object.keys(PAGES).find(visible);
   stopLive(); stopPesanan();
   const page = PAGES[key], my = ++S.token;

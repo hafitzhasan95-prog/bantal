@@ -8,7 +8,7 @@
 //   ROI  = (omzet iklan x margin - biaya iklan) / biaya iklan   (margin = untung sebelum iklan / omzet, dari pesanan 30 hari yang untungnya bisa dihitung; kosong bila belum cukup data)
 //   biaya per pesanan = biaya iklan / jumlah pesanan dari iklan
 import { db, tx } from './db.js';
-import { shopIds, inList, adsReport } from './analytics.js';
+import { shopIds, inList, adsReport, SELL } from './analytics.js';
 import { economics, feeRates } from './pesanan.js';
 import { num, dateStr } from './csv.js';
 import { today, addDays, eachDay } from './dates.js';
@@ -118,7 +118,7 @@ export async function iklanReport(f) {
         COALESCE(NULLIF(MAX(CASE WHEN sku='' THEN ad_revenue END),0), SUM(CASE WHEN sku!='' THEN ad_revenue END), 0) AS rev,
         COALESCE(MAX(CASE WHEN sku='' THEN orders END), SUM(orders), 0) AS orders, COALESCE(MAX(CASE WHEN sku='' THEN clicks END), SUM(clicks), 0) AS clicks, COALESCE(MAX(CASE WHEN sku='' THEN impressions END), SUM(impressions), 0) AS impressions
       FROM ad_spend WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY shop_id, day`, [addDays(t, -89), t]),
-    db.all(`SELECT day, SUM(gross) AS omzet FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND status!='batal' AND COALESCE(is_sample,0)=0 GROUP BY day`, [addDays(t, -89), t]),
+    db.all(`SELECT day, SUM(gross) AS omzet FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ? AND ${SELL()} GROUP BY day`, [addDays(t, -89), t]),
     db.all(`SELECT campaign, creative, SUM(spend) AS spend, SUM(impressions) AS impressions, SUM(clicks) AS clicks, SUM(orders) AS orders, SUM(revenue) AS rev, COUNT(DISTINCT day)::int AS hari FROM ad_creatives WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY campaign, creative`, W),
   ]);
   const omzetBy = new Map(omzetDay.map(r => [r.day, Number(r.omzet)])), adIn = (a, b) => perDay.filter(r => r.day >= a && r.day <= b), omzetIn = (a, b) => [...omzetBy].filter(([d]) => d >= a && d <= b).reduce((s, [, v]) => s + v, 0);

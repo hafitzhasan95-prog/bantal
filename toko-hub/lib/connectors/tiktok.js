@@ -119,7 +119,7 @@ export async function fetchAll(t, shop, from, to, { ordersOnly = false } = {}) {
           for (const x of tr.statement_transactions || []) {
             const o = byOrder.get(String(x.order_id));
             if (!o || (x.type && x.type !== 'ORDER')) continue;
-            o.settled = N(x.settlement_amount); o.settled_day = sday; o.status = 'selesai';
+            o.settled = N(x.settlement_amount); o.settled_day = sday; if (o.pstatus !== 'CANCELLED') o.status = 'selesai';   // pesanan batal yang punya transaksi refund tetap 'batal'
             const total = -N(x.fee_amount), kp = -N(x.platform_commission_amount),
               ka = -(N(x.affiliate_commission_amount) + N(x.affiliate_partner_commission_amount) + N(x.affiliate_ads_commission_amount)),
               pajak = -(N(x.isr_income_tax_amount) + N(x.pit_amount) + N(x.iva_vat_amount) + N(x.sales_tax_amount)), ongkir = -N(x.shipping_cost_amount);

@@ -4,10 +4,10 @@ import crypto from 'node:crypto';
 import { cfg, ConfigError } from './env.js';
 import { db, tx, insertMany, chunks, getSetting, setSetting } from './db.js';
 import { seedDemo, deleteDemo } from './seed.js';
-import { parseFilter, summary, series, productReport, adsReport, creatorsReport, liveReport } from './analytics.js';
+import { parseFilter, summary, series, productReport, adsReport, creatorsReport, liveReport, SELL } from './analytics.js';
 import { buildAlerts, buildAdvice } from './alerts.js';
 import { analyze } from './analysis.js';
-import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee, refreshRecent, probeAffiliateAll } from './sync.js';
+import { syncAll, syncShop, saveShop, isConfigured, tiktok, shopee, refreshRecent, probeAffiliateAll, cekPesananTikTok } from './sync.js';
 import { parseCsv, num, dateStr } from './csv.js';
 import { today } from './dates.js';
 import { importShopeeFile } from './importer.js';
@@ -15,11 +15,12 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
 import { iklanReport, mapRows, sheetsToObjects, importIklan } from './iklan.js';
+import { SECURITY_HEADERS } from './security.js';
 import { readXlsx } from './xlsx.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
@@ -100,6 +101,7 @@ function routePerm(m, p) {
   if (/^\/api\/(me|logout|setup-status)$/.test(p) || p.startsWith('/api/account/')) return null;
   if (/^\/api\/(users|audit)/.test(p)) return ['tim:kelola'];
   if (p === '/api/connlog') return ['toko:kelola'];
+  if (p === '/api/pesanan/cek') return ['toko:kelola'];   // memanggil API TikTok dan menulis ke database
   if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
@@ -146,10 +148,15 @@ async function api(req, res, url) {
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runLaporan(spec));
   }
+  if (p === '/api/diag/rekon' && diagEnabled()) {   // angka saja: rekonsiliasi pesanan satu hari antara TikTok dan database
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runRekon(spec));
+  }
   if (p === '/api/diag/kreator' && diagEnabled()) {   // angka saja: ringkasan laporan Kreator pada data nyata
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runKreator(spec));
   }
+  if (m !== 'GET' && m !== 'HEAD' && /^cross-site$|^same-site$/.test(String(req.headers['sec-fetch-site'] || ''))) return send(res, 403, { error: 'Asal permintaan tidak dikenali.' });   // peramban modern menyatakan asal permintaan; lintas-situs ditolak
   if (m !== 'GET' && m !== 'HEAD' && req.headers.origin) {   // tolak permintaan lintas-situs
     let ok = false; try { ok = new URL(req.headers.origin).host === req.headers.host; } catch {}
     if (!ok) return send(res, 403, { error: 'Asal permintaan tidak dikenali.' });
@@ -195,6 +202,7 @@ async function api(req, res, url) {
     return send(res, 200, rep);
   }
   if (p === '/api/analisa-harian') return send(res, 200, await analisaHarian(f, q.from, q.to));
+  if (p === '/api/pesanan/cek' && m === 'POST') { const r = await cekPesananTikTok(q.day); if (r.ok) await audit(user, ip, 'cek-pesanan', `${r.day}: ${r.cocok ? 'cocok' : 'diperbarui ' + r.diperbarui}`); return send(res, r.ok ? 200 : 429, r); }
   if (p === '/api/pesanan') {   // halaman Pesanan harian; untuk hari ini ikut memicu penyegaran cadangan seperti /api/live
     const rep = await pesananReport(f, q.day);
     if (rep.hariIni && Date.now() - Math.max(ms(rep.refreshedAt), ms(rep.webhookAt)) > LIVE_STALE) bg(refreshRecent());
@@ -318,7 +326,7 @@ async function api(req, res, url) {
       const c = (await creatorsReport(f)).rows.find(r => r.id === id); if (!c) return send(res, 404, { error: 'Tidak ditemukan' });
       const [samples, orders] = await Promise.all([
         db.all('SELECT * FROM samples WHERE creator_id=? ORDER BY sent_day DESC', [id]),
-        db.all(`SELECT o.order_no, o.day, o.gross, o.commission, s.name AS shop FROM orders o JOIN shops s ON s.id=o.shop_id WHERE o.creator_id=? AND o.status!='batal' ORDER BY o.day DESC LIMIT 50`, [id]),
+        db.all(`SELECT o.order_no, o.day, o.gross, o.commission, s.name AS shop FROM orders o JOIN shops s ON s.id=o.shop_id WHERE o.creator_id=? AND ${SELL('o')} ORDER BY o.day DESC LIMIT 50`, [id]),
       ]);
       return send(res, 200, { creator: c, samples, orders });
     }
@@ -415,18 +423,16 @@ async function auth(req, res, url) {
 // Mengembalikan false bila alamat bukan milik aplikasi ini (server lokal lalu menyajikan file statis).
 export async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
+  if (!cfg.onVercel) {   // di Vercel, header keamanan dipasang oleh vercel.json untuk semua respons (isinya dicocokkan dengan lib/security.js oleh tes)
+    const https = cfg.baseUrl.startsWith('https');
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) if (k !== 'Strict-Transport-Security' || https) res.setHeader(k, v);
+  }
   if (url.pathname === '/healthz') { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end('ok'); return true; }   // pemeriksaan kesehatan; tidak menyentuh database dan tidak memuat data
   const mine = url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/');
   if (!mine && cfg.onVercel) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('Tidak ditemukan'); return true; }
   if (ALLOWED.length && !ipAllowed(clientIp(req), ALLOWED)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); res.end('Akses ditolak.'); return true; }
   { const h = String(req.headers.host || ''), LOOP = /^(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?$/; let bh = ''; try { bh = new URL(cfg.baseUrl).host; } catch {}
     if (bh && h !== bh && LOOP.test(h) && LOOP.test(bh)) { redirect(res, cfg.baseUrl + req.url); return true; } }   // satu alamat saja, agar cookie login tidak terpisah
-  if (!cfg.onVercel) {   // di Vercel, header keamanan dipasang oleh vercel.json untuk semua respons
-    res.setHeader('x-content-type-options', 'nosniff');
-    res.setHeader('x-frame-options', 'DENY');
-    res.setHeader('referrer-policy', 'same-origin');
-    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
-  }
   if (!mine) return false;
   try {
     if (url.pathname.startsWith('/api/')) await api(req, res, url); else await auth(req, res, url);

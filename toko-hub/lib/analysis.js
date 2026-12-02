@@ -1,7 +1,7 @@
 // Analisa toko & rekomendasi. Semua angka berasal dari data toko sendiri; asumsi ditandai jelas.
 // Rumus lengkap: RUMUS-DAN-STRATEGI.md
 import { db } from './db.js';
-import { shopIds, inList } from './analytics.js';
+import { shopIds, inList, SELL } from './analytics.js';
 
 const sum = (a, f = x => x) => a.reduce((s, x) => s + (f(x) || 0), 0);
 const rpf = n => 'Rp ' + Math.round(n).toLocaleString('id-ID');
@@ -28,13 +28,15 @@ export async function analyze(f) {
   const ids = await shopIds(f), L = inList(ids), W = [f.from, f.to];
   const [settled, createdAll, items, hppSettled, adRow] = await Promise.all([
     db.all(`SELECT id, gross, settled, fees, commission, ad_deduct, list_value FROM orders WHERE shop_id IN ${L} AND settled_day BETWEEN ? AND ?`, W),
-    db.all(`SELECT id, day, hour, status, gross, pay_method, cancel_reason, commission, buyer_hash, COALESCE(source,'api') AS source FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
-    db.all(`SELECT i.sku, i.name, i.qty, i.price, i.list_price, p.hpp FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ? AND o.status!='batal' AND COALESCE(o.source,'api')!='file-sebagian'`, W),
+    db.all(`SELECT id, day, hour, status, pstatus, COALESCE(is_sample,0) AS is_sample, gross, pay_method, cancel_reason, commission, buyer_hash, COALESCE(source,'api') AS source FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
+    db.all(`SELECT i.sku, i.name, i.qty, i.price, i.list_price, p.hpp FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ? AND ${SELL('o')} AND COALESCE(o.source,'api')!='file-sebagian'`, W),
     db.get(`SELECT COALESCE(SUM(i.qty*p.hpp),0) AS h, COALESCE(SUM(CASE WHEN p.hpp IS NULL THEN i.qty ELSE 0 END),0) AS miss, COALESCE(SUM(i.qty),0) AS q FROM orders o JOIN order_items i ON i.order_id=o.id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.shop_id IN ${L} AND o.settled_day BETWEEN ? AND ?`, W),
     db.get(`SELECT COALESCE(SUM(spend),0) AS s FROM (SELECT COALESCE(MAX(CASE WHEN sku='' THEN spend END), SUM(spend)) AS spend FROM ad_spend WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY shop_id, day) ad`, W),
   ]);
   const created = createdAll.filter(o => o.source !== 'file-sebagian');   // pesanan 'sebagian' (hanya dikenal dari file penghasilan) tidak dipakai untuk metrik per-pesanan: pesanan batal tidak ada di sana, jadi akan menyesatkan
-  const live = created.filter(o => o.status !== 'batal');
+  // definisi yang sama dengan seluruh aplikasi (lihat SELL di analytics.js): batal = status asli CANCELLED; sampel dan belum-dibayar bukan penjualan
+  const isBatal = o => (o.pstatus ? o.pstatus === 'CANCELLED' : o.status === 'batal'), isSell = o => !o.is_sample && !isBatal(o) && o.pstatus !== 'UNPAID';
+  const live = created.filter(isSell);
   const adSpend = adRow.s;
 
   const out = { filter: f, cukup: settled.length >= 20 && live.length >= 20, jumlah: { dibuat: created.length, aktif: live.length, cair: settled.length } };
@@ -67,14 +69,14 @@ export async function analyze(f) {
   // ---------- 2. Metrik kesehatan penjualan ----------
   const Gl = sum(live, o => o.gross), qtyAll = sum(items, i => i.qty);
   const aov = live.length ? Gl / live.length : 0, ipo = live.length ? qtyAll / live.length : 0;
-  const cancelled = created.filter(o => o.status === 'batal');
-  const byPay = {}; for (const o of created) { const k = o.pay_method || 'Tidak diketahui'; (byPay[k] ||= { metode: k, pesanan: 0, batal: 0 }); byPay[k].pesanan++; if (o.status === 'batal') byPay[k].batal++; }
+  const cancelled = created.filter(isBatal);
+  const byPay = {}; for (const o of created) { const k = o.pay_method || 'Tidak diketahui'; (byPay[k] ||= { metode: k, pesanan: 0, batal: 0 }); byPay[k].pesanan++; if (isBatal(o)) byPay[k].batal++; }
   const reasonOf = r => !r ? 'Tidak dicatat' : /belum d(i)?bayar|belum dibayar/i.test(r) ? 'Tidak dibayar (batal otomatis)' : /pengiriman gagal|gagal/i.test(r) ? 'Pengiriman gagal / tidak diterima' : /oleh Pembeli/i.test(r) ? 'Dibatalkan pembeli' : /penjual/i.test(r) ? 'Dibatalkan penjual' : 'Lainnya';
   const reasons = {}; for (const o of cancelled) { const k = reasonOf(o.cancel_reason); reasons[k] = (reasons[k] || 0) + 1; }
   const cod = created.filter(o => /COD/i.test(o.pay_method || ''));
-  const codCancel = cod.filter(o => o.status === 'batal').length;
+  const codCancel = cod.filter(isBatal).length;
   const nonCod = created.filter(o => o.pay_method && !/COD/i.test(o.pay_method));
-  const nonCodCancel = nonCod.filter(o => o.status === 'batal').length;
+  const nonCodCancel = nonCod.filter(isBatal).length;
   let listSum = 0, netSum = 0; for (const i of items) if (i.list_price > 0) { listSum += i.list_price * i.qty; netSum += i.price * i.qty; }
   const fam = {}; for (const i of items) { const k = String(i.name || i.sku).split(' · ')[0]; fam[k] = (fam[k] || 0) + i.price * i.qty; }
   const famSorted = Object.entries(fam).sort((a, b) => b[1] - a[1]); const famTot = sum(famSorted, x => x[1]);

@@ -2,7 +2,7 @@
 // Semua angka penjualan dari pesanan afiliasi yang disinkronkan (orders.creator_id / content_id). Untung memakai rumus yang SAMA dengan halaman Pesanan (economics()).
 // money = false (peran tanpa izin keuangan): untung, modal, dan biaya turunannya tidak dikirim.
 import { db, getSetting, setSetting } from './db.js';
-import { shopIds, inList } from './analytics.js';
+import { shopIds, inList, SELL } from './analytics.js';
 import { economics, feeRates } from './pesanan.js';
 import { today, addDays, daysBetween } from './dates.js';
 import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward, rekomendasi, statVideo } from './kreator-tools.js';
@@ -189,7 +189,7 @@ async function ringkasPeriode(f, from, to, money) {
   // hari itu lebih dari 30 hari setelah data pesanan paling awal (sebelum itu tidak bisa dibedakan dari kreator lama).
   const minNew = dataStart && dataStart.d ? addDays(dataStart.d, 30) : '9999-12-31';
   const [manual, auto] = await Promise.all([db.get("SELECT COUNT(*)::int AS n FROM creators WHERE demo=0 AND COALESCE(source,'manual') <> 'tiktok' AND created_at BETWEEN ? AND ?", [from, to]),
-    db.get(`SELECT COUNT(*)::int AS n FROM (SELECT creator_id, MIN(day) AS d FROM orders WHERE shop_id IN ${L} AND creator_id IS NOT NULL AND status != 'batal' AND COALESCE(pstatus,'X') <> 'UNPAID' AND COALESCE(is_sample,0)=0 GROUP BY creator_id) f JOIN creators c ON c.id=f.creator_id
+    db.get(`SELECT COUNT(*)::int AS n FROM (SELECT creator_id, MIN(day) AS d FROM orders WHERE shop_id IN ${L} AND creator_id IS NOT NULL AND ${SELL()} GROUP BY creator_id) f JOIN creators c ON c.id=f.creator_id
       WHERE c.source='tiktok' AND f.d BETWEEN ? AND ? AND f.d > ?`, [from, to, minNew])]);
   const a = sumEc(rows), byC = new Map(); for (const r of rows) byC.set(r.o.creator_id, (byC.get(r.o.creator_id) || 0) + r.e.revenue);
   const r = { omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), kreatorAktif: byC.size, videoAktif: new Set(rows.map(x => x.o.content_id).filter(Boolean)).size, kreatorBaru: manual.n + auto.n, sampel: smp.n, sampelBiaya: R(smp.cost + smp.ship), posting: posts.n,

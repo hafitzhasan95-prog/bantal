@@ -94,7 +94,7 @@ export async function runDiag(spec) {
 
 // Laporan diagnostik (hanya angka, tanpa nama/kode pembeli): ringkasan halaman Pesanan untuk satu hari + rekonsiliasi per hari antara omzet di database
 // dan GMV dari analitik TikTok (shop_daily). Dipakai untuk membuktikan angka di data nyata tanpa perlu login.
-import { db } from './db.js';
+import { db, getSetting } from './db.js';
 import { pesananReport } from './pesanan.js';
 import { shopIds, inList } from './analytics.js';
 export async function runLaporan(spec) {
@@ -133,4 +133,38 @@ export async function runKreator(spec = {}) {
       denganEr: perf.filter(x => x.er != null).length, denganTier: perf.filter(x => x.tier).length, denganVideo: perf.filter(x => x.video > 0).length, top3PersenOmzet: top.length && sum(perf, 'omzet') ? top.slice(0, 3).reduce((a, x) => a + x.omzet, 0) / sum(perf, 'omzet') : null } : null,
     video: vid ? { total: vid.total, dikembalikan: vid.rows.length, denganPesanan: vid.rows.filter(x => x.pesanan > 0).length, denganEr: vid.rows.filter(x => x.er != null).length, denganJudul: vid.rows.filter(x => x.judul).length, denganKreator: vid.rows.filter(x => x.kreator).length, omzetTotal: sum(vid.rows, 'omzet') } : null,
     reward: rw ? { month: rw.month, baris: rw.rows.length, aturanKosong: rw.aturanKosong, omzet: rw.total.omzet } : null };
+}
+
+// Rekonsiliasi pesanan satu hari (WIB) antara TikTok dan database: jumlah per status, pesanan yang hilang di salah satu sisi, selisih nilai, dan rincian nilai pembayaran
+// (untuk mengetahui definisi GMV). Hanya angka: tidak ada ID pesanan, nama, atau data pembeli yang dikembalikan.
+export async function runRekon(spec = {}) {
+  const { t, shop } = await tiktokAccess(spec.shop_id), day = /^\d{4}-\d{2}-\d{2}$/.test(spec.day || '') ? spec.day : today();
+  const t0 = Math.floor(Date.parse(day + 'T00:00:00+07:00') / 1000), t1 = t0 + 86400, N = v => Number(v) || 0;
+  const orders = []; let tok = '', pages = 0, total = null;
+  do {
+    const d = await rawRead(t, shop, 'POST', '/order/202309/orders/search', { page_size: 50, sort_field: 'create_time', sort_order: 'DESC', ...(tok ? { page_token: tok } : {}) }, { create_time_ge: t0, create_time_lt: t1 });
+    pages++; if (d.total_count != null) total = Number(d.total_count); orders.push(...(d.orders || [])); tok = d.next_page_token || '';
+  } while (tok && pages < 40);
+  const dbRows = await db.all(`SELECT order_no, pstatus, status, gross, is_sample, day, ordered_at FROM orders WHERE shop_id=? AND day=?`, [shop.id, day]), dbBy = new Map(dbRows.map(r => [r.order_no, r]));
+  const cnt = (arr, f) => { const m = {}; for (const x of arr) { const k = f(x); m[k] = (m[k] || 0) + 1; } return m; };
+  const pay = o => o.payment || {}, byStatus = {}, paidFlag = o => (Number(o.paid_time) > 0 ? 'bayar' : 'belum-bayar'), numLike = v => (typeof v === 'string' || typeof v === 'number') && /^-?\d+(\.\d+)?$/.test(String(v));
+  for (const o of orders) { const k = `${o.status || '?'}|${paidFlag(o)}`, a = byStatus[k] || (byStatus[k] = { n: 0, unit_lines: 0, payment: {} });
+    a.n++; a.unit_lines += (o.line_items || []).length; for (const [f, v] of Object.entries(pay(o))) if (numLike(v)) a.payment[f] = (a.payment[f] || 0) + N(v); }
+  const ttIds = new Set(orders.map(o => String(o.id))), cross = {}, diffs = [];
+  let missingInDb = 0, subTotalEqual = 0, subTotalDiff = 0, dayMismatch = 0;
+  for (const o of orders) {
+    const r = dbBy.get(String(o.id)); if (!r) { missingInDb++; continue; }
+    const k = `${o.status} -> ${r.pstatus ?? 'NULL'}`; cross[k] = (cross[k] || 0) + 1;
+    if (N(pay(o).sub_total) === N(r.gross)) subTotalEqual++; else { subTotalDiff++; if (diffs.length < 8) diffs.push({ tiktok: N(pay(o).sub_total), db: N(r.gross), total_amount: N(pay(o).total_amount) }); }
+    if (r.day !== day) dayMismatch++;
+  }
+  const missingInTikTok = dbRows.filter(r => !ttIds.has(r.order_no)).length;
+  let analytics = null;
+  try { const a = await rawRead(t, shop, 'GET', '/analytics/202405/shop/performance', { start_date_ge: day, end_date_lt: addDays(day, 1), granularity: '1D', with_comparison: 'false', currency: 'LOCAL' });
+    const iv = (a.performance && a.performance.intervals || [])[0] || null; analytics = iv ? { gmv: N(iv.gmv && iv.gmv.amount), orders: N(iv.orders), sku_orders: N(iv.sku_orders), units_sold: N(iv.units_sold), buyers: N(iv.buyers), refunds: N(iv.refunds && iv.refunds.amount), cancellations_and_returns: N(iv.cancellations_and_returns) } : null; } catch (e) { analytics = { error: String(e.message).slice(0, 200) }; }
+  const hours = cnt(orders, o => String((new Date(o.create_time * 1000).getUTCHours() + 7) % 24).padStart(2, '0'));
+  return { ok: true, day, tiktok: { total_count: total, diambil: orders.length, halaman: pages, perStatus: byStatus, perJam: hours },
+    db: { total: dbRows.length, perPstatus: cnt(dbRows, r => r.pstatus ?? 'NULL'), perStatusLama: cnt(dbRows, r => r.status), sampel: dbRows.filter(r => r.is_sample).length },
+    webhook: { terakhir: await getSetting('tiktok_webhook_last'), tandaTangan: await getSetting('tiktok_webhook_sig') },
+    silang: cross, hilangDiDatabase: missingInDb, hilangDiTikTok: missingInTikTok, nilaiSama: subTotalEqual, nilaiBeda: subTotalDiff, contohBeda: diffs, tanggalBeda: dayMismatch, analitik: analytics };
 }

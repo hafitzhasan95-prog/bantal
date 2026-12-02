@@ -4,15 +4,20 @@
   "description": "Pantau TikTok Shop & Shopee dalam satu aplikasi: performa, keuangan, iklan, dan kreator. Berjalan di Vercel + Postgres.",
   "type": "module",
   "private": true,
-  "engines": { "node": "22.x" },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "node --no-warnings server.js",
     "dev": "node --no-warnings --watch server.js",
-    "test": "node --no-warnings test/smoke.mjs && node --no-warnings test/tiktok-flow.mjs && node --no-warnings test/stateless.mjs && node --no-warnings test/live.mjs && node --no-warnings test/affiliate.mjs && node --no-warnings test/affiliate-sync.mjs && node --no-warnings test/diag.mjs && node --no-warnings test/pesanan.mjs && node --no-warnings test/analisa-harian.mjs && node --no-warnings test/kreator-tools.mjs && node --no-warnings test/kreator.mjs && node --no-warnings test/iklan.mjs"
+    "test": "node --no-warnings test/smoke.mjs && node --no-warnings test/tiktok-flow.mjs && node --no-warnings test/stateless.mjs && node --no-warnings test/live.mjs && node --no-warnings test/affiliate.mjs && node --no-warnings test/affiliate-sync.mjs && node --no-warnings test/diag.mjs && node --no-warnings test/pesanan.mjs && node --no-warnings test/analisa-harian.mjs && node --no-warnings test/kreator-tools.mjs && node --no-warnings test/kreator.mjs && node --no-warnings test/iklan.mjs && node --no-warnings test/konsistensi.mjs && node --no-warnings test/keamanan.mjs"
   },
   "dependencies": {
     "@vercel/functions": "^3.12.0",
     "@vercel/schedules": "^0.0.3",
     "pg": "^8.23.1"
+  },
+  "overrides": {
+    "zod": "4.6.7"
   }
 }

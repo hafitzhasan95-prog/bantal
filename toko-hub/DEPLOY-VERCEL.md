@@ -87,6 +87,22 @@ Tiap sinkron TikTok juga menarik **pesanan afiliasi** (`POST /affiliate_seller/2
 
 GMV TikTok dan omzet bersih di aplikasi bisa berbeda (omzet bersih dihitung setelah semua diskon dan tanpa pesanan batal); di toko pertama yang diuji selisihnya 10-25%.
 
+## Definisi pesanan (sama di semua halaman) dan pengecekan ke TikTok
+
+Satu definisi **penjualan**: pesanan yang bukan sampel, bukan dibatalkan, dan bukan belum dibayar (memakai status asli TikTok, `pstatus`). Ringkasan, Pesanan, Realtime, Analisa, Kreator, dan Iklan semuanya memakai definisi ini, jadi angkanya sama. Halaman **Pesanan** menampilkan rincian yang menjelaskan semua angka: *pesanan di TikTok − dibatalkan − belum dibayar − sampel = terjual*, beserta jumlah per status asli TikTok. Jumlah "pesanan di TikTok" itu sama dengan yang tampil di Seller Center (Kelola Pesanan) untuk tanggal yang sama.
+
+- **Omzet** = harga barang setelah diskon penjual (`sub_total`), tanpa ongkir dan biaya pembeli. **GMV** di Analisa adalah angka analitik TikTok sendiri dan memakai definisi TikTok (nilainya biasanya lebih besar dari omzet, dan jumlah "pesanan" di analitik TikTok juga bisa berbeda dari jumlah di daftar pesanan).
+- Tombol **Cek langsung ke TikTok** (pemilik/admin) mengambil ulang pesanan hari yang dipilih dari TikTok, membandingkan jumlah dan status dengan database, memperbaiki selisih, dan menampilkan hasilnya. Dibatasi satu pengecekan per 15 detik.
+- Pada 6 hari yang dibandingkan langsung ke TikTok (2026-11-01 sampai 2026-12-02), jumlah, status, dan nilai pesanan di database **sama persis** dengan TikTok.
+- Perkiraan "belum cair" = nilai barang × rasio pencairan nyata 60 hari terakhir; kosong bila belum ada ≥ 20 pesanan cair (dulu memakai tebakan 90%).
+
+## Keamanan
+
+- Header di semua respons (`lib/security.js`, dicocokkan dengan `vercel.json` oleh tes): CSP ketat (`default-src 'none'`, tanpa skrip/gaya sebaris, tanpa sumber luar, tidak bisa dibingkai, tanpa `<base>`/`<object>`), HSTS, Permissions-Policy, COOP/CORP, `X-Content-Type-Options`, `X-Frame-Options`, `noindex`.
+- Permintaan ubah-data yang ditandai peramban sebagai lintas-situs (`Sec-Fetch-Site`) atau berasal dari Origin lain ditolak; cookie sesi `HttpOnly`, `SameSite=Lax`, `Secure` di HTTPS.
+- Semua rute butuh login dan izin sesuai peran (rute tidak dikenal = paling ketat); rute diagnostik tidak ada kecuali `DIAG_TOKEN` diisi. Dependensi: `npm audit` bersih (override `zod`).
+- Webhook TikTok hanya isyarat "ada yang berubah": isinya tidak dipercaya dan data diambil ulang dari API TikTok memakai token toko.
+
 ## Kreator: laporan, video, kampanye, reward, alat
 
 Menu **Kreator** punya tujuh tab:

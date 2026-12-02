@@ -27,7 +27,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.join(ROOT, 'server
   const host = process.env.HOST || '127.0.0.1';
   server.listen(cfg.port, host, async () => {
     console.log(`\nToko Hub berjalan. Buka di browser: ${cfg.baseUrl}`);
-    if ((await db.get('SELECT COUNT(*) AS c FROM users')).c === 0) console.log(`\nPENGATURAN AWAL: buka alamat di atas lalu buat akun Pemilik.\nKode pengaturan awal: ${SETUP_CODE}\n(Kode ini hanya dipakai sekali. Jangan dibagikan.)`);
+    if ((await db.get('SELECT COUNT(*) AS c FROM users')).c === 0) console.log(`\nPENGATURAN AWAL: buka alamat di atas lalu buat akun Pemilik.\nKode pengaturan awal: ${cfg.password ? '(isi APP_PASSWORD Anda; tidak ditampilkan di log)' : SETUP_CODE}\n(Kode ini hanya dipakai sekali. Jangan dibagikan.)`);
     if (cfg.allowedIps.length) console.log('Pembatas IP aktif: ' + cfg.allowedIps.join(', '));
   });
   // Di Vercel sinkron terjadwal dijalankan oleh jadwal di vercel.json (api/cron-sync.js); interval ini hanya untuk komputer sendiri

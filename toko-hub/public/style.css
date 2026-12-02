@@ -319,3 +319,24 @@ tr.det[hidden]{display:none} tr.det td{background:var(--card2);padding:0}
 .rows .lrow:first-child{border-top:0} .lrow:hover{background:var(--card2)}
 select[data-hchg=stage]{min-width:150px}
 .sub.mo{display:none} @media (max-width:760px){.sub.mo{display:block}}
+/* ---- Rincian "Cocok dengan TikTok" ---- */
+.rflow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rflow>div{text-align:center;min-width:86px} .rflow b{display:block;font-size:1.6rem;font-weight:650;line-height:1.1} .rflow span{color:var(--mut);font-size:.8rem}
+.rflow i{font-style:normal;color:var(--mut);font-size:1.3rem} .rflow .hi b{color:var(--up)}
+.fold{padding:0} .fold summary{cursor:pointer;padding:12px 16px;color:var(--mut);font-size:.9rem;list-style:none} .fold summary::-webkit-details-marker{display:none}
+.fold summary::before{content:'▸';display:inline-block;margin-right:8px;transition:transform .15s} .fold[open] summary::before{transform:rotate(90deg)}
+.fold>p{margin:0;padding:0 16px 12px;color:var(--mut)}
+.note.ok{background:var(--ok-bg)}
+
+/* ---- Ponsel: kartu angka 2 kolom (bukan 1) supaya halaman tidak sangat panjang ---- */
+@media (max-width:820px){.g3,.g4{grid-template-columns:repeat(2,minmax(0,1fr))} .g2{grid-template-columns:1fr} .g3.stack,.g4.stack{grid-template-columns:1fr}}
+@media (max-width:520px){.grid{gap:10px} .kpi{padding:11px 12px} .kv{font-size:1.2rem} .kl{font-size:.78rem} .kd{font-size:.74rem} .rflow>div{min-width:70px} .rflow b{font-size:1.3rem}}
+/* ---- Aksesibilitas: fokus keyboard terlihat jelas ---- */
+:focus-visible{outline:2px solid var(--up);outline-offset:2px;border-radius:6px}
+button:focus:not(:focus-visible),a:focus:not(:focus-visible){outline:none}
+/* ---- Tabel: baris lebih mudah dibaca ---- */
+.ptbl tbody tr.po:hover{background:var(--card2)} .ptbl tbody tr.po{cursor:pointer}
+.rv b{white-space:nowrap}
+@media (max-width:520px){
+  .lrow{grid-template-columns:minmax(0,1fr) auto} .lrow>.rv:nth-child(3){grid-column:1/-1;justify-self:start}
+}

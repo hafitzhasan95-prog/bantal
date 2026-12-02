@@ -51,7 +51,7 @@ try {
 
   await ok('/api/live tanpa login ditolak (401)', async () => assert.equal((await get('/api/live', { cookie: false })).s, 401));
   await ok('skema v2: waktu pesanan dibuat tersimpan (ordered_at) dari TikTok', async () => { const r = (await dbOrders())[0]; assert.equal(r.order_no, 'TT-A1'); assert.ok(r.ordered_at && Math.abs(Date.parse(r.ordered_at) - (Date.now() - 600e3)) < 30e3, 'ordered_at: ' + r.ordered_at); });
-  await ok('/api/live: hitungan hari ini, omzet, status, dan barang per pesanan', async () => { const j = (await get('/api/live')).j; assert.equal(j.count, 1); assert.equal(j.omzet, 50000); assert.equal(j.byStatus.proses, 1); assert.equal(j.latest[0].order_no, 'TT-A1'); assert.deepEqual(j.latest[0].items, [{ name: 'Barang A', qty: 2 }]); assert.equal(j.latest[0].platform, 'tiktok'); });
+  await ok('/api/live: hitungan hari ini, omzet, status, dan barang per pesanan', async () => { const j = (await get('/api/live')).j; assert.equal(j.count, 1); assert.equal(j.omzet, 50000); assert.equal(j.perStatus.AWAITING_SHIPMENT, 1); assert.deepEqual([j.semua, j.batal, j.sampel], [1, 0, 0]); assert.equal(j.latest[0].order_no, 'TT-A1'); assert.deepEqual(j.latest[0].items, [{ name: 'Barang A', qty: 2 }]); assert.equal(j.latest[0].platform, 'tiktok'); });
 
   await ok('webhook publik (tanpa login) dijawab 200 dan memicu penyegaran: pesanan baru masuk', async () => {
     orders.push(mk('TT-A2', 5, 1, 70000));
@@ -81,7 +81,7 @@ try {
   });
   await ok('status pesanan ikut berubah lewat penyegaran (TT-A1 dikirim)', async () => {
     orders[0].status = 'IN_TRANSIT'; await sleep(700); await hook({ type: 1, shop_id: 'S1' });
-    await until(async () => (await get('/api/live')).j.byStatus.dikirim === 1);
+    await until(async () => (await get('/api/live')).j.perStatus.IN_TRANSIT === 1);
   });
   await ok('rahasia tidak bocor ke database mentah maupun log', async () => { const raw = await tdb.dump(); assert.ok(!raw.includes('AT-PALSU') && !raw.includes('RT-PALSU')); assert.ok(!srv.log.includes('AT-PALSU') && !srv.log.includes(SECRET)); });
 

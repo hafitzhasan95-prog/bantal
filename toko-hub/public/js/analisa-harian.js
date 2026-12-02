@@ -35,11 +35,11 @@ const notes = d => {
   const n = [];
   if (!d.tiktok.tersedia) n.push('Analitik TikTok belum tersedia untuk periode ini (hari berjalan biasanya tertunda sekitar satu hari). Angka dari pesanan tetap ditampilkan di bawah.');
   else if (d.tiktok.hariTanpaAnalitik.length) n.push(`Analitik TikTok belum terbit untuk ${d.tiktok.hariTanpaAnalitik.map(tgl).join(', ')}; hari itu hanya angka dari pesanan yang tampil.`);
-  n.push('<b>GMV</b> mengikuti definisi TikTok (sama dengan Seller Center) dan bisa berbeda dari <b>Omzet bersih</b>, yang dihitung dari pesanan setelah semua diskon dan tanpa pesanan batal. <b>Pengunjung</b> adalah jumlah pengunjung harian, jadi orang yang sama di hari berbeda dihitung lagi. CTR = dilihat ÷ tayangan; konversi = pesanan ÷ pengunjung.');
+  const defs = '<b>GMV</b> mengikuti definisi TikTok (sama dengan Seller Center) dan hampir selalu lebih besar dari <b>Omzet bersih</b>, yang dihitung dari harga barang setelah diskon penjual, tanpa ongkir dan biaya pembeli, serta tanpa pesanan batal, belum dibayar, dan sampel. Jumlah "pesanan" analitik TikTok juga bisa berbeda dari jumlah di daftar pesanan. <b>Pengunjung</b> adalah jumlah pengunjung harian, jadi orang yang sama di hari berbeda dihitung lagi. CTR = dilihat ÷ tayangan; konversi = pesanan ÷ pengunjung.';
   if (d.deltaPerHari) n.push(`Perubahan dihitung dari <b>rata-rata per hari</b>, karena periode ini punya ${num(d.tiktok.hari)} hari beranalitik sedangkan periode sebelumnya ${num(d.sebelumnya.hari)} hari.`);
   if (d.app.estimasi) n.push(`Untung ${num(d.app.estimasi)} pesanan masih <b>estimasi</b> (belum cair): biaya diperkirakan dari rata-rata pesanan yang sudah cair${d.rate ? ` (${pctS(d.rate.persenBiaya)} dari harga + ongkir rata-rata ${rp(d.rate.ongkirRata)})` : ''}.`);
   if (d.app.tanpaModal) n.push(`<b>${num(d.app.tanpaModal)} pesanan</b> belum bisa dihitung untungnya karena modal produknya belum diisi. <a href="#/toko">Isi modal di menu Toko</a>.`);
-  return n.map(t => `<div class="note">${ic('info', 16)}<div>${t}</div></div>`).join('');
+  return n.map(t => `<div class="note">${ic('info', 16)}<div>${t}</div></div>`).join('') + `<details class="card fold"><summary>Definisi angka</summary><p class="small">${defs}</p></details>`;
 };
 const tabel = d => `<div class="card"><div class="ch"><h3>Per hari</h3><span class="mut small">${num(d.harian.length)} hari</span></div><div class="tw"><table class="ptbl"><thead><tr><th>Tanggal</th><th class="n">Pengunjung</th><th class="n">Tayangan</th><th class="n">CTR</th><th class="n">Pesanan</th><th class="n">GMV (TikTok)</th><th class="n">Omzet bersih</th><th class="n">Untung</th></tr></thead><tbody>
   ${[...d.harian].reverse().map(h => `<tr><td class="nowrap">${tgl(h.day)}${h.analitik ? '' : ` ${badge('belum terbit', 'warn')}`}</td><td class="n">${h.pengunjung == null ? dash : num(h.pengunjung)}</td><td class="n">${h.tayangan == null ? dash : num(h.tayangan)}</td><td class="n">${h.ctr == null ? dash : pctS(h.ctr)}</td>
@@ -58,13 +58,14 @@ const body = d => {
   <div class="grid g2">${komposisi(d) || ''}<div class="card"><div class="ch"><h3>Pesanan per jam</h3><span class="mut small">jam WIB, penjualan pada periode ini</span></div>${mini(d.jam, d.jam.map((_, i) => String(i).padStart(2, '0')), 3)}</div></div>
   ${tabel(d)}`;
 };
-export async function pageAnalisaHarian() {
+export async function pageAnalisaHarian(opt = {}) {
   const [from, to] = rangeOf(A.preset), d = await api(`/api/analisa-harian?from=${from}&to=${to}&platform=${S.f.platform}&shop=${S.f.shop || 0}`);
   const shops = S.shops.filter(s => S.f.platform === 'all' || s.platform === S.f.platform);
   const seg = (g, items, cur) => `<div class="seg2" ${g ? `data-g="${g}"` : 'data-ahp="1"'}>${items.map(([v, l]) => `<button ${g ? `data-v="${v}"` : `data-ap="${v}"`} class="${cur === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   const filt = `<div class="filters">${seg('platform', [['all', 'Semua'], ['tiktok', 'TikTok Shop'], ['shopee', 'Shopee']], S.f.platform)}
     ${shops.length > 1 ? `<select id="fShop" aria-label="Pilih toko"><option value="0">Semua toko</option>${shops.map(s => `<option value="${s.id}" ${S.f.shop === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
     <span class="grow"></span>${seg('', PRESETS, A.preset)}</div>`;
-  return head('Analisa harian', 'chart', `${tgl(d.from)}${d.from === d.to ? '' : ' s/d ' + tgl(d.to)} (${num(d.hari)} hari). Perubahan dibandingkan ${num(d.hari)} hari sebelumnya (${tgl(d.sebelumnya.from)} s/d ${tgl(d.sebelumnya.to)}).`) + filt + body(d);
+  const desc = `${tgl(d.from)}${d.from === d.to ? '' : ' s/d ' + tgl(d.to)} (${num(d.hari)} hari). Perubahan dibandingkan ${num(d.hari)} hari sebelumnya (${tgl(d.sebelumnya.from)} s/d ${tgl(d.sebelumnya.to)}).`;
+  return (opt.embed ? `<p class="pdesc">${desc}</p>` : head('Analisa harian', 'chart', desc)) + filt + body(d);
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-ap]'); if (!b) return; A.preset = b.dataset.ap; S.refresh(); });

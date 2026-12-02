@@ -122,6 +122,12 @@ try {
     const before = (await a.get('/api/shops')).j[0].last_sync; await new Promise(r => setTimeout(r, 20));
     const r = await POST(new Request('http://x/api/cron-sync', { method: 'POST', headers: ce })); assert.equal(r.status, 200);
     assert.ok((await a.get('/api/shops')).j[0].last_sync > before, 'last_sync tidak berubah'); });
+  await ok('sinkron per jam memakai jendela 14 hari (35 hari hanya pada jam 03 WIB); sinkron manual selalu 35 hari', async () => {
+    const { hourOf } = await import('../lib/dates.js'), win = ev => /jendela (\d+) hari/.exec(ev.msg || '')?.[1];
+    const logs = async () => (await a.get('/api/connlog')).j.filter(e => e.step.startsWith('sinkron '));
+    const cron = (await logs())[0]; assert.equal(win(cron), hourOf() === 3 ? '35' : '14', 'jadwal: ' + cron.msg);
+    const id = (await a.get('/api/shops')).j[0].id; await a.get(`/api/shops/${id}/sync`, { method: 'POST' }); assert.equal(win((await logs())[0]), '35', 'manual');
+  });
   await ok('bersih-bersih: data sementara kedaluwarsa dihapus, yang masih berlaku dibiarkan', async () => {
     const t = Date.now(), old = t - 3 * 86400e3;
     await tdb.query("INSERT INTO rate_limits(k,n,t) VALUES('lama',3,$1),('baru',3,$2)", [old, t]);

@@ -1,15 +1,16 @@
-import { esc, ic, api, S, rp, num, pctS, dec, tgl, range, qs, kpi, head, badge, empty, mini } from './core.js';
+import { esc, ic, api, S, rp, num, pctS, dec, tgl, range, qs, kpi, head, badge, empty, mini, filterHtml } from './core.js';
 
-export async function pageAnalisa() {
+export async function pageAnalisa(opt = {}) {
+  const H = (t, i, d) => (opt.embed ? `<p class="pdesc">${d}</p>${filterHtml()}` : head(t, i, d));
   const a = await api('/api/analisa' + qs()), al = a.aliran, m = a.metrik, r = range();
   const desc = `${tgl(r.from)} s/d ${tgl(r.to)}. Dihitung dari data toko Anda sendiri. Angka bertanda "estimasi" memakai asumsi yang ditulis jelas.`;
-  if (!a.cukup) return head('Analisa & rekomendasi', 'chart', desc) + `<div class="card">${empty(`Data belum cukup (butuh minimal 20 pesanan masuk dan 20 pesanan cair pada periode ini; sekarang ${num(a.jumlah.aktif)} dan ${num(a.jumlah.cair)}).<br>Perlebar periode atau impor data dulu di menu Toko.`)}</div>`;
+  if (!a.cukup) return H('Analisa & rekomendasi', 'chart', desc) + `<div class="card">${empty(`Data belum cukup (butuh minimal 20 pesanan masuk dan 20 pesanan cair pada periode ini; sekarang ${num(a.jumlah.aktif)} dan ${num(a.jumlah.cair)}).<br>Perlebar periode atau impor data dulu di menu Toko.`)}</div>`;
   const rows = [{ l: 'Omzet produk (pesanan yang sudah cair)', n: al.omzet, p: 1, t: 'base' }, ...al.baris.map(b => ({ l: b.label, n: b.nilai, p: b.persen, t: 'cost' })), { l: 'Uang cair ke saldo', n: al.cair, p: al.omzet ? al.cair / al.omzet : 0, t: 'sum' }];
   if (al.labaBisaDihitung) rows.push({ l: 'Modal barang (HPP)', n: -al.hpp, p: al.omzet ? -al.hpp / al.omzet : 0, t: 'cost' }, { l: 'Iklan di luar yang sudah dipotong', n: -al.iklanTambahan, p: al.omzet ? -al.iklanTambahan / al.omzet : 0, t: 'cost' }, { l: 'Laba bersih', n: al.laba, p: al.omzet ? al.laba / al.omzet : 0, t: 'sum' });
   else rows.push({ l: 'Laba bersih', txt: `Belum bisa dihitung: modal baru terisi ${pctS(a.hppLengkap)}`, t: 'sum' });
   const pri = { 1: ['Penting', 'bad'], 2: ['Disarankan', 'warn'], 3: ['Pertimbangkan', 'info'] }, hari = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'], bt = m.batal;
   const pct = x => Math.abs(x.p) < 0.0005 ? '<0,1%' : pctS(x.p);
-  return head('Analisa & rekomendasi', 'chart', desc) + `
+  return H('Analisa & rekomendasi', 'chart', desc) + `
   <div class="card"><div class="ch"><h3>Ke mana uang pergi?</h3></div><p class="mut small" style="margin:0 0 14px">Dari setiap Rp 100 omzet produk. Hanya pesanan yang sudah cair pada periode ini.${al.rincianTersedia < 1 ? ` Rincian biaya tersedia untuk ${pctS(al.rincianTersedia)} pesanan; sisanya masuk "potongan lain".` : ''}</p>
     <div class="flow">${rows.map(x => `<div class="fr ${x.t}"><span class="fl">${esc(x.l)}</span><span class="fbar">${x.txt ? '' : `<i style="width:${Math.min(100, Math.abs(x.p) * 100)}%"></i>`}</span><span class="fv">${x.txt ? `<span class="mut small">${esc(x.txt)}</span>` : `<b>${rp(x.n)}</b><span class="small mut">${x.t === 'base' ? '100%' : pct(x)}</span>`}</span></div>`).join('')}</div></div>
   <div class="grid g3">
