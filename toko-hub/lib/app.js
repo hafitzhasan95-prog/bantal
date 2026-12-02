@@ -15,13 +15,15 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon, runProduk } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon, runProduk, runLap } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
 import { iklanReport, mapRows, sheetsToObjects, importIklan } from './iklan.js';
 import { SECURITY_HEADERS } from './security.js';
 import { listHppRules, saveHppRule, deleteHppRule, applyHppRules } from './hpp.js';
+import { laporan, operasi, simpanTarget } from './laporan.js';
+import { toCsv } from './kreator-tools.js';
 import { readXlsx } from './xlsx.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
@@ -102,6 +104,7 @@ function routePerm(m, p) {
   if (/^\/api\/(me|logout|setup-status)$/.test(p) || p.startsWith('/api/account/')) return null;
   if (/^\/api\/(users|audit)/.test(p)) return ['tim:kelola'];
   if (p === '/api/connlog') return ['toko:kelola'];
+  if (p === '/api/target') return [w ? 'data:ubah' : 'keuangan:lihat'];   // target omzet bulanan
   if (/^\/api\/hpp-rules/.test(p)) return [w ? 'data:ubah' : 'keuangan:lihat'];   // modal adalah data keuangan
   if (p === '/api/pesanan/cek') return ['toko:kelola'];   // memanggil API TikTok dan menulis ke database
   if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
@@ -109,7 +112,7 @@ function routePerm(m, p) {
   if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(kreator\/(cek-tarif|engagement)|broadcast\/render)$/.test(p)) return ['kreator:lihat'];   // hitung saja, tidak mengubah data
   if (/^\/api\/(creators|samples|kreator|kampanye|posts|broadcast|reward|spk)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
-  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan|analisa-harian)$/.test(p)) return ['keuangan:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan|analisa-harian|laporan|laporan\/export|operasi)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
 }
 
@@ -153,6 +156,10 @@ async function api(req, res, url) {
   if (p === '/api/diag/laporan' && diagEnabled()) {   // angka saja (tanpa nama/kode pembeli): ringkasan Pesanan + rekonsiliasi dengan analitik TikTok
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runLaporan(spec));
+  }
+  if (p === '/api/diag/lap' && diagEnabled()) {   // angka saja: laporan harian/mingguan/bulanan pada data nyata (tanpa nama dan kode pembeli)
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runLap(spec));
   }
   if (p === '/api/diag/produk' && diagEnabled()) {   // daftar produk (judul, varian, stok, terjual 30 hari)
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
@@ -212,6 +219,18 @@ async function api(req, res, url) {
     return send(res, 200, rep);
   }
   if (p === '/api/analisa-harian') return send(res, 200, await analisaHarian(f, q.from, q.to));
+  if (p === '/api/laporan') return send(res, 200, await laporan(f, q.type, q.date));
+  if (p === '/api/operasi') return send(res, 200, await operasi(f));
+  if (p === '/api/laporan/export') {   // CSV (titik koma + BOM, Excel Indonesia): seri waktu, produk, atau pembeli
+    const r = await laporan(f, q.type, q.date), P = r.periode, jenis = ['seri', 'produk', 'pembeli'].includes(q.jenis) ? q.jenis : 'seri';
+    let csv;
+    if (jenis === 'seri') csv = r.seri.jenis === 'jam'
+      ? toCsv(r.seri.sekarang, [['jam', 'Jam (WIB)'], ['pesanan', 'Pesanan terjual'], ['omzet', 'Omzet (Rp)']])
+      : toCsv(r.seri.sekarang, [['day', 'Tanggal'], ['pesanan', 'Pesanan terjual'], ['omzet', 'Omzet (Rp)'], ['untung', 'Untung (Rp)'], ['gmv', 'GMV TikTok (Rp)']]);
+    else if (jenis === 'produk') csv = toCsv(r.produk, [['nama', 'Produk'], ['pesanan', 'Pesanan'], ['qty', 'Terjual (pcs)'], ['omzet', 'Omzet (Rp)'], [x => (x.persen == null ? '' : Math.round(x.persen * 1000) / 10), 'Porsi omzet (%)'], ['kontribusi', 'Omzet - modal (Rp)']]);
+    else { const pl = r.pelanggan; csv = toCsv([['Pesanan dari pembeli baru', pl.pesanan.baru], ['Pesanan dari pembeli lama', pl.pesanan.lama], ['Pesanan tanpa data pembeli', pl.tanpaData.pesanan], ['Omzet pembeli baru (Rp)', pl.omzet.baru], ['Omzet pembeli lama (Rp)', pl.omzet.lama], ['Pembeli unik', pl.pembeli.unik], ['Pembeli baru', pl.pembeli.baru], ['Pembeli lama', pl.pembeli.lama]].map(([k, v]) => ({ k, v })), [['k', 'Ukuran'], ['v', 'Nilai']]); }
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="laporan-${P.type}-${P.from}-${jenis}.csv"`, 'cache-control': 'no-store' }); res.end(csv); return;
+  }
   if (p === '/api/pesanan/cek' && m === 'POST') { const r = await cekPesananTikTok(q.day); if (r.ok) await audit(user, ip, 'cek-pesanan', `${r.day}: ${r.cocok ? 'cocok' : 'diperbarui ' + r.diperbarui}`); return send(res, r.ok ? 200 : 429, r); }
   if (p === '/api/pesanan') {   // halaman Pesanan harian; untuk hari ini ikut memicu penyegaran cadangan seperti /api/live
     const rep = await pesananReport(f, q.day);
@@ -250,6 +269,7 @@ async function api(req, res, url) {
     try { const r = await saveHppRule(body); await audit(user, ip, 'aturan-modal', `${body.produk} / ${body.varian || '*'} = ${body.hpp}`); return send(res, 200, { ok: true, ...r, ...(await listHppRules()) }); }
     catch (e) { if (e.status) return send(res, e.status, { error: e.message }); throw e; }
   }
+  if (p === '/api/target' && m === 'POST') { const r = await simpanTarget(body.omzet); await audit(user, ip, 'target-bulanan', String(r.omzet)); return send(res, 200, { ok: true, ...r }); }
   if ((mm = p.match(/^\/api\/hpp-rules\/(\d+)$/)) && m === 'DELETE') { await deleteHppRule(mm[1]); await audit(user, ip, 'aturan-modal-hapus', mm[1]); return send(res, 200, { ok: true, ...(await listHppRules()) }); }
 
   // --- Produk (modal/HPP & stok)

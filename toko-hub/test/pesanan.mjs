@@ -114,9 +114,9 @@ try {
     assert.deepEqual(by('O2').sumber, { tipe: 'affiliator', kreator: '@kreator_x' }); assert.equal(by('O2').komisiKreator, 10000); assert.equal(by('O1').sumber.tipe, 'lainnya');
     assert.equal(R.sumber.affiliator.n, 1); assert.equal(R.sumber.affiliator.omzet, 200000); assert.equal(R.sumber.lainnya.n, 3);
   });
-  await ok('pembeli baru vs repeat: O2 adalah pesanan ke-2 BUYER-A; dibatalkan tidak dihitung; ID pembeli asli tidak pernah keluar', async () => {
-    assert.deepEqual([by('O1').pembeli.tipe, by('O1').pembeli.ke], ['baru', 1]); assert.deepEqual([by('O2').pembeli.tipe, by('O2').pembeli.ke], ['repeat', 2]);
-    assert.equal(by('O4').pembeli, null); assert.deepEqual({ b: R.pembeli.baru, r: R.pembeli.repeat }, { b: 3, r: 1 }); assert.equal(R.pembeli.repeat90, 1); assert.equal(R.pembeli.top[0].pesanan, 2);
+  await ok('pembeli baru vs lama (definisi sama dengan Laporan): O2 adalah pesanan ke-2 BUYER-A pada HARI YANG SAMA, jadi tetap pembeli baru; dibatalkan tidak dihitung; ID pembeli asli tidak pernah keluar', async () => {
+    assert.deepEqual([by('O1').pembeli.tipe, by('O1').pembeli.ke], ['baru', 1]); assert.deepEqual([by('O2').pembeli.tipe, by('O2').pembeli.ke], ['baru', 2]);
+    assert.equal(by('O4').pembeli, null); assert.deepEqual({ b: R.pembeli.baru, r: R.pembeli.repeat }, { b: 4, r: 0 }); assert.equal(R.pembeli.persenBaru, 1); assert.equal(R.pembeli.repeat90, 1); assert.equal(R.pembeli.top[0].pesanan, 2);
     assert.equal(R.pembeli.top[0].kode.length, 6); assert.ok(!/BUYER-/.test(JSON.stringify(R)), 'ID pembeli asli bocor ke API');
     const dump = await tdb.dump(); assert.ok(!dump.includes('BUYER-A') && !dump.includes('BUYER-B'), 'ID pembeli asli tersimpan di database');
   });

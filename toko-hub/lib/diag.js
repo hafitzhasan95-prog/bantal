@@ -97,6 +97,7 @@ export async function runDiag(spec) {
 import { db, getSetting } from './db.js';
 import { pesananReport } from './pesanan.js';
 import { shopIds, inList } from './analytics.js';
+import { laporan, operasi } from './laporan.js';
 export async function runLaporan(spec) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(spec.day || '') ? spec.day : today(), f = { platform: 'all', shop: 0 }, ids = await shopIds(f), L = inList(ids);
   const r = await pesananReport(f, day), from = addDays(day, -13);
@@ -177,4 +178,19 @@ export async function runProduk() {
     FROM products p ORDER BY qty30 DESC, p.name LIMIT 200`, [addDays(day, -29)]);
   const orphan = await db.all(`SELECT i.sku, MAX(i.name) AS nama, SUM(i.qty)::int AS qty30 FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.day >= ? AND p.sku IS NULL GROUP BY i.sku ORDER BY qty30 DESC LIMIT 50`, [addDays(day, -29)]);
   return { ok: true, produk: rows.map(r => ({ nama: r.name, namaPesanan: r.nama_pesanan, skuPanjang: String(r.sku).length, adaModal: r.ada_modal, stok: r.stock, qty30: r.qty30 })), tanpaKatalog: orphan.map(r => ({ nama: r.nama, qty30: r.qty30 })) };
+}
+
+// Laporan (harian/mingguan/bulanan) pada data nyata: HANYA angka dan jumlah. Tanpa nama produk/kreator/toko dan tanpa kode pembeli.
+export async function runLap(spec = {}) {
+  const f = { platform: 'all', shop: 0 }, r = await laporan(f, spec.type, spec.date), op = await operasi(f), pl = r.pelanggan, sm = k => r.seri.sekarang.reduce((a, x) => a + (x[k] || 0), 0);
+  return {
+    periode: { type: r.periode.type, from: r.periode.from, to: r.periode.to, hari: r.periode.hari, berjalan: r.periode.berjalan, pembanding: [r.periode.pFrom, r.periode.pTo] },
+    kpi: r.kpi, delta: r.delta,
+    pelanggan: { pesanan: pl.pesanan, omzet: pl.omzet, pembeli: pl.pembeli, frekuensi: pl.frekuensi, tanpaData: pl.tanpaData, dataSejak: pl.dataSejak, awalData: pl.awalData, sebelumnya: pl.sebelumnya },
+    status: { perStatus: r.status.perStatus, alasanBatal: r.status.batal.length, cod: r.status.cod },
+    produk: { jumlah: r.produk.length, tanpaModal: r.produk.filter(p => p.modalKosong).length, tiga: r.produk.slice(0, 3).map(p => ({ qty: p.qty, pesanan: p.pesanan, omzet: p.omzet, persen: p.persen })) },
+    asal: { kreator: r.asal.kreator, lainnya: r.asal.lainnya, persenKreator: r.asal.persenKreator }, iklan: r.iklan, toko: r.toko ? r.toko.length : null,
+    seri: { jenis: r.seri.jenis, titik: r.seri.sekarang.length, jumlahPesanan: sm('pesanan'), jumlahOmzet: sm('omzet') }, tempo: r.tempo, proyeksi: r.proyeksi, target: r.target,
+    operasi: { kirim: op.kirim, stokPerluPerhatian: op.stok.length },
+  };
 }

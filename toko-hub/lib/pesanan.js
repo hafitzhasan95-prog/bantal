@@ -65,7 +65,7 @@ export async function pesananReport(f, day) {
     db.all(`SELECT shop_id, sku, hpp FROM products WHERE shop_id IN ${L}`),
     db.all(`SELECT shop_id, COALESCE(MAX(CASE WHEN sku='' THEN spend END), SUM(spend)) AS spend FROM ad_spend WHERE shop_id IN ${L} AND day=? GROUP BY shop_id`, [day]),
     feeRates(L, day),
-    hashes.length ? db.all(`SELECT id, buyer_hash, COALESCE(ordered_at, day) AS t FROM orders WHERE buyer_hash = ANY(?::text[]) AND ${SELL()} ORDER BY buyer_hash, COALESCE(ordered_at, day), id`, [hashes]) : [],
+    hashes.length ? db.all(`SELECT id, buyer_hash, day, COALESCE(ordered_at, day) AS t FROM orders WHERE shop_id IN ${L} AND buyer_hash = ANY(?::text[]) AND ${SELL()} ORDER BY buyer_hash, COALESCE(ordered_at, day), id`, [hashes]) : [],
     db.all(`SELECT buyer_hash, COUNT(*) AS n, COALESCE(SUM(gross),0) AS rev, MIN(day) AS first, MAX(day) AS last FROM orders
       WHERE shop_id IN ${L} AND buyer_hash IS NOT NULL AND ${SELL()} AND day BETWEEN ? AND ? GROUP BY buyer_hash`, [d90, day]),
     db.all(`SELECT o.shop_id, i.sku, MAX(i.name) AS name,
@@ -78,6 +78,8 @@ export async function pesananReport(f, day) {
 
   // urutan pesanan tiap pembeli (hanya dari data yang kita simpan: sinkron TikTok 35-90 hari + impor Shopee)
   const histBy = new Map(); for (const h of hist) (histBy.get(h.buyer_hash) || histBy.set(h.buyer_hash, []).get(h.buyer_hash)).push(h);
+  // Definisi SAMA dengan menu Laporan: pembeli "baru" bila belum pernah membeli pada HARI-HARI SEBELUMNYA (pesanan lain di hari yang sama tidak membuatnya "lama"); `ke` = urutan pesanan sepanjang riwayat.
+  const priorDays = o => (histBy.get(o.buyer_hash) || []).filter(h => h.day < o.day).length;
   const priorCount = o => (histBy.get(o.buyer_hash) || []).filter(h => h.id !== o.id && (h.t < (o.ordered_at || o.day) || (h.t === (o.ordered_at || o.day) && h.id < o.id))).length;
 
   // revenue per toko hari itu (dasar alokasi iklan)
@@ -101,7 +103,7 @@ export async function pesananReport(f, day) {
     // pembeli baru / repeat
     let beli = null;
     // pembeli yang belum membayar belum jadi pelanggan, jadi tidak ikut dihitung baru/repeat
-    if (o.buyer_hash && kat !== 'batal' && kat !== 'belumDibayar' && !o.is_sample) { const prior = priorCount(o); beli = { tipe: prior > 0 ? 'repeat' : 'baru', ke: prior + 1, kode: hashShort(o.buyer_hash) }; pembeli[beli.tipe]++; } else if (!o.buyer_hash && sell) pembeli.tidakDiketahui++;
+    if (o.buyer_hash && kat !== 'batal' && kat !== 'belumDibayar' && !o.is_sample) { const prior = priorCount(o); beli = { tipe: priorDays(o) > 0 ? 'repeat' : 'baru', ke: prior + 1, kode: hashShort(o.buyer_hash) }; pembeli[beli.tipe]++; } else if (!o.buyer_hash && sell) pembeli.tidakDiketahui++;
     out.push({
       id: o.id, no: o.order_no, waktu: o.ordered_at || null, tgl: o.day, toko: o.shop, platform: o.platform, kategori: kat, pstatus: o.pstatus || null, batalOleh: kat === 'batal' ? pihakOf(o.cancel_by) : null, alasan: o.cancel_reason || null,
       cod: !!o.is_cod, sampel: !!o.is_sample, barang: its, qty, hargaCoret: R(o.list_value), harga: R(revenue), diterima: R(diterima), biaya: R(biaya), biayaAktual: aktual,
@@ -111,7 +113,7 @@ export async function pesananReport(f, day) {
   }
   // pembeli: tingkat repeat 90 hari (dari data yang tersimpan)
   const rep = rep90.filter(x => x.n >= 2).sort((a, b) => b.n - a.n || b.rev - a.rev);
-  const pembeliOut = { ...pembeli, total90: rep90.length, repeat90: rep.length, tingkatRepeat90: rep90.length ? rep.length / rep90.length : null,
+  const pembeliOut = { ...pembeli, persenBaru: pembeli.baru + pembeli.repeat ? pembeli.baru / (pembeli.baru + pembeli.repeat) : null, persenRepeat: pembeli.baru + pembeli.repeat ? pembeli.repeat / (pembeli.baru + pembeli.repeat) : null, total90: rep90.length, repeat90: rep.length, tingkatRepeat90: rep90.length ? rep.length / rep90.length : null,
     top: rep.slice(0, 15).map(x => ({ kode: hashShort(x.buyer_hash), pesanan: x.n, omzet: R(x.rev), pertama: x.first, terakhir: x.last })) };
   // tren produk 7 hari terakhir vs 7 hari sebelumnya
   const produk = trend.filter(t => t.u7 > 0 || t.p7 > 0).map(t => {

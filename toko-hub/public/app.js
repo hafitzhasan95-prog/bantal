@@ -3,6 +3,8 @@ import { $, $$, S, api, ic, esc, can, saveState, filterHtml, loading, closeModal
 import { showLogin, showMustChange, openAccount, pageTim } from './js/auth.js';
 import { pageHome, startLive, stopLive } from './js/home.js';
 import { pagePesanan, startPesanan, stopPesanan } from './js/pesanan.js';
+import { pageLaporan } from './js/laporan.js';
+import { fx, initMotion } from './js/charts.js';
 import { pageAnalisaHub, setAnalisaTab } from './js/analisa-hub.js';
 import { pageProduk, prodTable } from './js/produk.js';
 import { pageIklan } from './js/iklan.js';
@@ -14,6 +16,7 @@ const KEU = ['keuangan:lihat'];
 const PAGES = {
   dashboard: { label: 'Ringkasan', icon: 'grid', fn: pageHome, filter: true, after: startLive, perm: KEU, group: 'Utama' },
   pesanan: { label: 'Pesanan', icon: 'cart', fn: pagePesanan, after: startPesanan, perm: KEU, group: 'Utama' },
+  laporan: { label: 'Laporan', icon: 'file', fn: pageLaporan, perm: KEU, group: 'Utama' },
   analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisaHub, perm: KEU, group: 'Utama' },
   produk: { label: 'Produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },
   iklan: { label: 'Iklan', icon: 'megaphone', fn: pageIklan, filter: true, perm: KEU, group: 'Penjualan' },
@@ -43,7 +46,7 @@ async function render() {
     if (!S.shops.length) S.shops = await api('/api/shops');
     let html = await page.fn(); if (my !== S.token) return;
     html = html.replace('<!--FILTERS-->', page.filter ? filterHtml() : '');
-    $('#view').innerHTML = html; page.after?.(); window.scrollTo(0, 0);
+    fx($('#view')); $('#view').innerHTML = html; page.after?.(); window.scrollTo(0, 0);
     if (can('keuangan:lihat')) api('/api/alerts').then(a => { alertCount = a.filter(x => x.level !== 'info').length; if (my === S.token) nav(key); }).catch(() => {});
   } catch (e) { if (!['login', 'ganti-sandi'].includes(e.message)) $('#view').innerHTML = `<div class="card"><div class="empty">${esc(e.message)}</div></div>`; }
 }
@@ -62,7 +65,7 @@ async function boot() {
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#acctName').textContent = S.user.name; $('#acctRole').textContent = S.user.roleLabel; $('#acctAv').textContent = S.user.name.trim().slice(0, 1).toUpperCase();
   $('#warn').innerHTML = S.me.httpWarn && can('tim:kelola') ? '<div class="notice">Aplikasi dibuka lewat alamat tanpa HTTPS. Untuk dipakai tim di luar komputer ini, pasang HTTPS (lihat DEPLOY.md).</div>' : '';
-  applyChrome(); S.shops = []; render();
+  applyChrome(); initMotion(); S.shops = []; render();
 }
 document.addEventListener('th:login', () => showLogin());
 document.addEventListener('th:mustchange', () => showMustChange());

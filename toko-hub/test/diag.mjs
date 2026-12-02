@@ -91,6 +91,12 @@ try {
     const r = await lap({ 'x-diag-token': TOKEN }); assert.equal(r.s, 200, r.raw); assert.ok(r.j.ringkas && Array.isArray(r.j.rekonsiliasi) && r.j.rekonsiliasi.length >= 1 && r.j.cakupan14hari);
     assert.ok(!/BUYER|buyer_hash|kode/i.test(r.raw), 'kode/ID pembeli tidak boleh ada di laporan diagnostik'); assert.equal((await fetch(off.base + '/api/diag/laporan', { method: 'POST', headers: { 'x-diag-token': TOKEN } })).status, 401, 'tanpa DIAG_TOKEN rute tidak ada');
   });
+  await ok('laporan harian/mingguan/bulanan diagnostik: butuh token, hanya angka, tanpa kode pembeli dan nama; tanpa DIAG_TOKEN rutenya tidak ada', async () => {
+    const lp = async (hdr = {}, b = '{"type":"bulan"}') => { const r = await fetch(on.base + '/api/diag/lap', { method: 'POST', headers: { 'content-type': 'application/json', ...hdr }, body: b }); const raw = await r.text(); let j = null; try { j = JSON.parse(raw); } catch {} return { s: r.status, j, raw }; };
+    assert.equal((await lp()).s, 403); assert.equal((await lp({ 'x-diag-token': 'salah' })).s, 403);
+    const r = await lp({ 'x-diag-token': TOKEN }); assert.equal(r.s, 200, r.raw); assert.ok(r.j.kpi && r.j.pelanggan && r.j.seri && r.j.operasi && r.j.periode.type === 'bulan', r.raw.slice(0, 200));
+    assert.ok(!/BUYER|buyer_hash|kode|nama|handle/i.test(r.raw), 'nama/kode pembeli tidak boleh ada di laporan diagnostik'); assert.equal((await fetch(off.base + '/api/diag/lap', { method: 'POST', headers: { 'x-diag-token': TOKEN } })).status, 401, 'tanpa DIAG_TOKEN rute tidak ada');
+  });
   await ok('ringkasan Kreator diagnostik: butuh token, hanya angka (tanpa nama/akun/id), semua laporan berjalan tanpa galat, dan tanpa DIAG_TOKEN rutenya tidak ada', async () => {
     const kr = async (hdr = {}, b = '{}') => { const r = await fetch(on.base + '/api/diag/kreator', { method: 'POST', headers: { 'content-type': 'application/json', ...hdr }, body: b }); const raw = await r.text(); let j = null; try { j = JSON.parse(raw); } catch {} return { s: r.status, j, raw }; };
     assert.equal((await kr()).s, 403); assert.equal((await kr({ 'x-diag-token': 'salah' })).s, 403);

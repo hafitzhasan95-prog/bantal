@@ -103,6 +103,16 @@ Satu definisi **penjualan**: pesanan yang bukan sampel, bukan dibatalkan, dan bu
 - Semua rute butuh login dan izin sesuai peran (rute tidak dikenal = paling ketat); rute diagnostik tidak ada kecuali `DIAG_TOKEN` diisi. Dependensi: `npm audit` bersih (override `zod`).
 - Webhook TikTok **wajib bertanda tangan** (HMAC-SHA256 dengan app secret atas app key + isi, header `Authorization`; terverifikasi pada lalu lintas nyata). Yang tanpa/salah tanda tangan diabaikan (tetap dijawab 200). Isinya pun tidak dipercaya: ia hanya isyarat "ada yang berubah", dan data diambil ulang dari API TikTok memakai token toko.
 
+## Laporan harian / mingguan / bulanan
+
+Menu **Laporan** merangkum semua aspek dalam satu halaman untuk periode yang Anda pilih: **Harian** (satu tanggal bebas, mis. tanggal 1 atau 20 Oktober), **Mingguan** (Senin-Minggu yang memuat tanggal itu), atau **Bulanan** (satu bulan penuh). Tombol panah menggeser periode, ada pintasan (Hari ini, Kemarin, Tgl 1 bulan ini, Minggu ini/lalu, Bulan ini/lalu), dan bisa disaring per marketplace/toko. Tersedia cetak/PDF dan unduh CSV (tren, produk terlaris, pembeli baru vs lama).
+
+- **Angka** memakai definisi yang sama dengan Pesanan, Ringkasan, dan Analisa (penjualan = bukan sampel, bukan batal, bukan belum dibayar) dan dibandingkan dengan periode sebelumnya; periode yang masih berjalan dibandingkan pada jumlah hari yang sama.
+- **Pembeli baru vs lama**: pembeli *baru* = pesanan terjual pertamanya jatuh di periode itu; *lama* = sudah pernah membeli sebelum periode dimulai. Ditampilkan sebagai persen pesanan, omzet, dan jumlah pembeli, plus seberapa sering mereka membeli. Hanya dari riwayat pesanan yang tersimpan (sejak sinkron pertama), jadi di awal data pembeli lama bisa terlihat "baru" (halaman memberi penanda). Identitas pembeli hanya kode acak satu arah; nama tidak disimpan. Halaman Pesanan memakai definisi yang sama.
+- Isi lain: kesimpulan otomatis (kalimat dari angka, bukan AI), tren per jam/hari dengan garis periode pembanding, ke mana omzet pergi (biaya, modal, iklan, untung), status & alasan pembatalan, produk terlaris (dengan kontribusi), asal pesanan (kreator vs lainnya), iklan (ROAS), jam sibuk, dan statistik TikTok.
+- **Hari ini**: tempo dibanding kemarin pada jam yang sama. **Bulanan**: proyeksi akhir bulan (estimasi kasar: rata-rata harian berjalan × jumlah hari) dan **target omzet bulanan** (diatur di halaman Laporan oleh peran yang boleh mengubah data) dengan kemajuan dan kebutuhan per hari.
+- **Ringkasan** juga menampilkan *Belum dikirim* (umur pesanan yang menunggu diserahkan ke kurir) dan *Stok diperkirakan habis* (stok ÷ rata-rata terjual per hari selama 14 hari; estimasi).
+
 ## Kreator: laporan, video, kampanye, reward, alat
 
 Menu **Kreator** punya tujuh tab:

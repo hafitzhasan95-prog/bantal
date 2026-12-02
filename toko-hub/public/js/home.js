@@ -1,4 +1,4 @@
-import { $, esc, ic, api, S, can, rp, rpS, num, pctS, tgl, dec, dn, pfDot, PF, range, qs, kpi, chart, head, badge, empty } from './core.js';
+import { $, esc, ic, api, S, can, rp, rpS, num, pctS, tgl, dec, dn, pfDot, PF, range, qs, kpi, chart, head, badge, empty, cnt } from './core.js';
 
 export const labaBelumBisa = t => t.hppKosong > 0 && t.hpp === 0;   // modal belum diisi: laba tidak boleh tampil seolah akurat
 
@@ -53,8 +53,22 @@ function checklist(steps) {
     <ul class="steps">${steps.map(s => `<li class="${s.done ? 'done' : ''}"><span class="sk">${s.done ? ic('check', 14) : ''}</span><span class="sl">${esc(s.label)}${s.hint ? `<span class="mut small"> · ${esc(s.hint)}</span>` : ''}</span>${s.done ? '' : `<a class="btn sm" href="${s.link}">Buka</a>`}</li>`).join('')}</ul></div></details>`;
 }
 
+// Yang perlu dikerjakan SEKARANG (tidak bergantung pada rentang tanggal di bawah): pesanan yang belum dikirim menurut umurnya, dan stok yang diperkirakan habis.
+function opsCards(o) {
+  if (!o || (!o.kirim.total && !o.stok.length)) return '';
+  const k = o.kirim, tone = h => (h == null ? 'info' : h <= 3 ? 'bad' : h <= 7 ? 'warn' : 'info');
+  const kirim = k.total ? `<div class="card"><div class="ch"><h3>Belum dikirim</h3><a class="btn sm" href="#/pesanan">Buka Pesanan</a></div>
+      <div class="opsn"${cnt(k.total, 'num')}>${num(k.total)}</div><p class="small mut" style="margin:2px 0 10px">pesanan menunggu diserahkan ke kurir${k.tertuaJam >= 24 ? ` · yang tertua ${num(k.tertuaJam)} jam` : ''}</p>
+      <div class="lchips">${[['Kurang dari 12 jam', k.kurang12, ''], ['12–24 jam', k.jam12_24, 'info'], ['24–48 jam', k.jam24_48, 'warn'], ['Lebih dari 48 jam', k.lebih48, 'bad']].filter(x => x[1]).map(([l, n, t]) => badge(`${l}: ${num(n)}`, t)).join(' ')}</div>
+      ${k.jam24_48 + k.lebih48 ? '<p class="small mut" style="margin:10px 0 0">Pesanan yang terlalu lama belum dikirim berisiko dibatalkan otomatis atau mengurangi skor toko. Utamakan yang tertua.</p>' : ''}</div>` : '';
+  const stok = o.stok.length ? `<div class="card"><div class="ch"><h3>Stok diperkirakan habis</h3><a class="btn sm" href="#/produk">Buka Produk</a></div>
+      <div class="rows">${o.stok.slice(0, 5).map(s => `<div class="row3"><div class="rn"><b title="${esc(s.nama)}">${esc(dn(s.nama))}</b><span class="sub">sisa ${num(s.stok)} pcs${s.perHari ? ` · terjual ±${dec(s.perHari, 1)}/hari` : ''}</span></div><div class="rv"><span>Perkiraan habis</span><b>${s.stok <= 0 ? 'sudah habis' : s.hariHabis == null ? 'di bawah batas' : '±' + num(Math.max(1, Math.round(s.hariHabis))) + ' hari'}</b></div><div>${badge(s.stok <= 0 ? 'Restok' : s.hariHabis != null && s.hariHabis <= 7 ? 'Segera' : 'Pantau', s.stok <= 0 ? 'bad' : tone(s.hariHabis))}</div></div>`).join('')}</div>
+      <p class="small mut" style="margin:8px 0 0">Perkiraan = stok ÷ rata-rata terjual per hari (14 hari terakhir). Ini estimasi; promo atau lonjakan penjualan bisa mempercepat.</p></div>` : '';
+  return `<div class="grid ${kirim && stok ? 'g2' : ''}">${kirim}${stok}</div>`;
+}
+
 export async function pageHome() {
-  const [d, st] = await Promise.all([api('/api/home' + qs()), api('/api/setup-status').catch(() => ({ steps: [] }))]);
+  const [d, st, ops] = await Promise.all([api('/api/home' + qs()), api('/api/setup-status').catch(() => ({ steps: [] })), api(`/api/operasi?platform=${S.f.platform}&shop=${S.f.shop || 0}`).catch(() => null)]);
   const t = d.totals, dl = d.delta, a = d.advice, r = range();
   const shops = [...d.byShop].sort((x, y) => y.cair - x.cair).slice(0, 5), belum = labaBelumBisa(t);
   const lv = { bahaya: ['Segera', 'bad'], perhatian: ['Perlu dicek', 'warn'], info: ['Info', 'info'] };
@@ -62,10 +76,11 @@ export async function pageHome() {
   return head('Ringkasan', 'grid', `${tgl(r.from)} s/d ${tgl(r.to)}`) + `
   ${liveCard()}
   ${checklist(st.steps)}
+  ${opsCards(ops)}
   <div class="status s-${a.status}"><span class="si">${ic(sIcon, 18)}</span><div><b>${esc(a.headline)}</b><ul>${a.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div></div>
   <div class="grid g4">
-    ${kpi('Omzet pesanan', rpS(t.omzet), `${num(t.pesanan)} pesanan terjual`, dl.omzet, { icon: 'cart', full: rp(t.omzet) })}
-    ${kpi('Uang sudah cair', rpS(t.cair), 'masuk ke saldo', dl.cair, { icon: 'wallet', full: rp(t.cair) })}
+    ${kpi('Omzet pesanan', rpS(t.omzet), `${num(t.pesanan)} pesanan terjual`, dl.omzet, { icon: 'cart', full: rp(t.omzet), to: t.omzet, k: 'rpS' })}
+    ${kpi('Uang sudah cair', rpS(t.cair), 'masuk ke saldo', dl.cair, { icon: 'wallet', full: rp(t.cair), to: t.cair, k: 'rpS' })}
     ${belum ? kpi('Laba bersih', '—', 'isi modal produk dulu', null, { icon: 'up' }) : kpi('Laba bersih', rpS(t.laba), t.hppKosong ? 'sebagian modal masih kosong' : `${pctS(t.margin)} dari uang cair`, dl.laba, { icon: 'up', cls: t.laba < 0 ? 'down' : '', full: rp(t.laba) })}
     ${kpi('Biaya iklan', rpS(t.iklan), t.roas != null ? `ROAS ${dec(t.roas)}x` : t.iklanDipotong ? 'baru terbaca sebagian' : 'belum ada data', dl.iklan, { icon: 'megaphone', inv: true, full: rp(t.iklan) })}
   </div>

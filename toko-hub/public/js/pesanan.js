@@ -1,6 +1,7 @@
-// Halaman Pesanan harian: status pesanan, pembatalan, untung/rugi per pesanan, asal pesanan, pembeli repeat, dan tren produk.
+// Halaman Pesanan harian: status pesanan, pembatalan, untung/rugi per pesanan, asal pesanan, pembeli lama, dan tren produk.
 // Server menghitung semuanya (lib/pesanan.js); halaman ini hanya menampilkan. Untuk hari ini, halaman membaca ulang tiap 10 detik (data masuk lewat webhook TikTok / penyegaran cadangan).
 import { $, esc, ic, api, S, can, rp, rpS, num, pctS, tgl, dec, pfDot, head, badge, empty, kpi } from './core.js';
+import { donut } from './charts.js';
 
 const WIB_MS = 7 * 3600e3, jam = iso => (iso ? new Date(Date.parse(iso) + WIB_MS).toISOString().slice(11, 16) : '');
 const addD = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
@@ -18,8 +19,8 @@ const stOf = o => STATUS[String(o.pstatus || '').toUpperCase()] || KAT[o.kategor
 const tiles = d => {
   const s = d.ringkas, up = s.untung >= 0, kirim = (d.perStatus.AWAITING_SHIPMENT || 0) + (d.perStatus.ON_HOLD || 0);
   return `<div class="grid g4">
-    ${kpi('Pesanan terjual', num(s.pesananJual), 'tidak termasuk batal, belum dibayar, sampel', null, { icon: 'cart' })}
-    ${kpi('Omzet', rpS(s.omzet), 'harga barang setelah diskon penjual', null, { icon: 'wallet', full: rp(s.omzet) })}
+    ${kpi('Pesanan terjual', num(s.pesananJual), 'tidak termasuk batal, belum dibayar, sampel', null, { icon: 'cart', to: s.pesananJual, k: 'num' })}
+    ${kpi('Omzet', rpS(s.omzet), 'harga barang setelah diskon penjual', null, { icon: 'wallet', full: rp(s.omzet), to: s.omzet, k: 'rpS' })}
     ${s.untungDihitung > 0 ? kpi('Untung / rugi', rpS(s.untung), `${num(s.untungDihitung)} dari ${num(s.pesananJual)} pesanan${s.untungEstimasi ? ` · ${num(s.untungEstimasi)} estimasi` : ''}`, null, { icon: 'up', cls: up ? '' : 'down', full: rp(s.untung) })
       : kpi('Untung / rugi', '—', s.tanpaModal ? 'isi modal produk (HPP) dulu' : 'belum ada pesanan yang bisa dihitung', null, { icon: 'up' })}
     ${kpi('Perlu dikirim', num(kirim), kirim ? 'belum diserahkan ke kurir' : 'tidak ada yang menunggu', null, { icon: 'clock', cls: kirim > 0 ? 'down' : '' })}
@@ -70,10 +71,10 @@ const detail = o => {
 const row = o => {
   const first = o.barang[0], more = o.barang.length - 1, [stT, stTone] = stOf(o), fresh = !P.first && !P.seen.has(o.id);
   const asal = o.sumber.tipe === 'affiliator' ? `${badge('Kreator', 'info')}<span class="sub">${esc(o.sumber.kreator || '')}</span>` : `<span class="mut small" title="Iklan belum bisa dipisahkan dari organik">Organik / iklan</span>`;
-  const beli = o.pembeli ? `${badge(o.pembeli.tipe === 'repeat' ? `Repeat ke-${o.pembeli.ke}` : 'Baru', o.pembeli.tipe === 'repeat' ? 'ok' : 'info')}<span class="sub">#${esc(o.pembeli.kode)}</span>` : '<span class="mut">-</span>';
+  const beli = o.pembeli ? `${badge(o.pembeli.tipe === 'repeat' ? 'Pembeli lama' : 'Pembeli baru', o.pembeli.tipe === 'repeat' ? 'ok' : 'info')}<span class="sub">#${esc(o.pembeli.kode)}${o.pembeli.ke > 1 ? ` · pesanan ke-${o.pembeli.ke}` : ''}</span>` : '<span class="mut">-</span>';
   const u = o.untung != null ? `<b class="${o.untung >= 0 ? 'up' : 'down'}">${o.untung >= 0 ? '' : '−'}${rp(Math.abs(o.untung))}</b><span class="sub">${o.estimasi ? 'estimasi' : 'aktual'}</span>` : `<span class="mut small">${esc(WHY(o) || '-')}</span>`;
   return `<tr class="po${fresh ? ' flash' : ''}" data-o="${o.id}"><td class="nowrap">${o.waktu ? jam(o.waktu) : tgl(o.tgl)}</td>
-    <td><b class="pn">${pfDot(o.platform)}${esc(first ? first.nama : 'Pesanan #' + o.no)}${more > 0 ? ` <span class="mut">+${more}</span>` : ''}</b><span class="sub">×${num(o.qty)} · ${esc(o.toko)}${o.cod ? ' · COD' : ''}${o.sampel ? ' · sampel' : ''}${o.sumber.tipe === 'affiliator' ? ' · kreator ' + esc(o.sumber.kreator || '') : ''}${o.pembeli && o.pembeli.tipe === 'repeat' ? ' · pembeli repeat' : ''}</span>
+    <td><b class="pn">${pfDot(o.platform)}${esc(first ? first.nama : 'Pesanan #' + o.no)}${more > 0 ? ` <span class="mut">+${more}</span>` : ''}</b><span class="sub">×${num(o.qty)} · ${esc(o.toko)}${o.cod ? ' · COD' : ''}${o.sampel ? ' · sampel' : ''}${o.sumber.tipe === 'affiliator' ? ' · kreator ' + esc(o.sumber.kreator || '') : ''}${o.pembeli && o.pembeli.tipe === 'repeat' ? ' · pembeli lama' : ''}</span>
       <span class="sub mo">${esc(stT)}${o.harga ? ' · ' + rp(o.harga) : ''}${o.untung != null ? `${o.harga ? ' · ' : ''}<b class="${o.untung >= 0 ? 'up' : 'down'}">${o.untung >= 0 ? 'untung ' : 'rugi '}${rp(Math.abs(o.untung))}</b>${o.estimasi ? ' (est.)' : ''}` : ''}</span></td>
     <td>${badge(stT, stTone)}</td><td class="n">${o.harga ? rp(o.harga) : '<span class="mut">-</span>'}</td><td class="n">${u}</td></tr>${detail(o)}`;
 };
@@ -88,8 +89,11 @@ const pembeliCard = d => {
   return `<div class="grid g2"><div class="card"><div class="ch"><h3>Asal pesanan</h3></div>
       <div class="rows"><div class="row3"><div class="rn"><b>${badge('Kreator', 'info')} Lewat kreator (afiliator)</b><span class="sub">${tot ? pctS(a.affiliator.n / tot) : '-'} dari penjualan</span></div><div class="rv"><span>Pesanan</span><b>${num(a.affiliator.n)}</b></div><div class="rv"><span>Omzet</span><b>${rpS(a.affiliator.omzet)}</b></div></div>
         <div class="row3"><div class="rn"><b>Organik / iklan</b><span class="sub">iklan belum bisa dipisahkan</span></div><div class="rv"><span>Pesanan</span><b>${num(a.lainnya.n)}</b></div><div class="rv"><span>Omzet</span><b>${rpS(a.lainnya.omzet)}</b></div></div></div></div>
-    <div class="card"><div class="ch"><h3>Pembeli</h3><span class="mut small">dari data 90 hari yang tersimpan</span></div>
-      <div class="lchips">${badge(`Baru hari ini ${b.baru}`, 'info')} ${badge(`Repeat hari ini ${b.repeat}`, 'ok')}${b.tidakDiketahui ? ' ' + badge(`Tanpa data pembeli ${b.tidakDiketahui}`, '') : ''}</div>
+    <div class="card"><div class="ch"><h3>Pembeli baru vs lama</h3><span class="mut small">pesanan hari ini · riwayat 90 hari</span></div>
+      ${b.baru + b.repeat ? `<div class="dsplit">${donut([{ l: 'Pembeli baru', v: b.baru, c: 'c1' }, { l: 'Pembeli lama', v: b.repeat, c: 'c2' }], { size: 112, center: Math.round(b.persenBaru * 100) + '%', sub: 'pembeli baru' })}
+        <div class="kv2"><div class="ln"><span><i class="dot-k c1"></i>Pembeli baru</span><b>${num(b.baru)} pesanan · ${pctS(b.persenBaru)}</b></div><div class="ln"><span><i class="dot-k c2"></i>Pembeli lama</span><b>${num(b.repeat)} pesanan · ${pctS(b.persenRepeat)}</b></div>
+          ${b.tidakDiketahui ? `<div class="ln"><span class="mut">Tanpa data pembeli</span><b>${num(b.tidakDiketahui)}</b></div>` : ''}</div></div>
+        <p class="small mut" style="margin:8px 0 0">Baru = belum pernah membeli di hari-hari sebelumnya. Sama dengan menu <a href="#/laporan">Laporan</a>.</p>` : `<p class="mut small">Belum ada pesanan dengan data pembeli hari ini.</p>${b.tidakDiketahui ? `<div class="lchips">${badge(`Tanpa data pembeli ${b.tidakDiketahui}`, '')}</div>` : ''}`}
       <p class="small mut" style="margin:10px 0 6px">${b.total90 ? `${num(b.repeat90)} dari ${num(b.total90)} pembeli (${pctS(b.tingkatRepeat90)}) membeli 2 kali atau lebih dalam 90 hari.` : 'Belum ada data pembeli.'}</p>
       ${b.top.length ? `<div class="tw"><table style="min-width:0"><thead><tr><th>Pembeli</th><th class="n">Pesanan</th><th class="n">Omzet</th><th>Terakhir</th></tr></thead><tbody>${b.top.slice(0, 8).map(x => `<tr><td>#${esc(x.kode)}</td><td class="n">${num(x.pesanan)}</td><td class="n">${rp(x.omzet)}</td><td>${tgl(x.terakhir)}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <p class="small mut" style="margin:8px 0 0">Nama pembeli tidak disimpan; hanya kode acak satu arah.</p></div></div>`;

@@ -89,11 +89,13 @@ export function head(title, icon, desc = '', actions = '') {
 export function deltaTxt(d, inv) {
   if (d == null || !isFinite(d)) return '';
   const up = d >= 0, good = inv ? !up : up;
-  return `<span class="${good ? 'up' : 'down'}" title="Dibanding periode sebelumnya">${up ? '+' : '-'}${dec(Math.abs(d) * 100, 1)}%</span>`;
+  return `<span class="dl ${good ? 'up' : 'down'}" title="Dibanding periode sebelumnya"><i>${up ? '▲' : '▼'}</i>${dec(Math.abs(d) * 100, 1)}%</span>`;
 }
+// Atribut angka-menghitung-naik: o.to = nilai mentah, o.k = jenis format (rp | rpS | num | pct | x). Teks akhir tetap dari `val` yang dibuat server/halaman, jadi angka final selalu sama persis.
+export const cnt = (v, k = 'rpS') => (v == null || !Number.isFinite(Number(v)) ? '' : ` data-to="${Number(v)}" data-k="${k}"`);
 export const kpi = (label, val, sub, d, o = {}) => {
   const dt = deltaTxt(d, o.inv);
-  return `<div class="card kpi"><div class="kl">${o.icon ? ic(o.icon, 16) : ''}<span>${label}</span></div><div class="kv ${o.cls || ''}" title="${esc(o.full || '')}">${val}</div><div class="kd">${dt}${dt && sub ? '<span class="dot">·</span>' : ''}<span class="mut">${sub || ''}</span></div></div>`;
+  return `<div class="card kpi"><div class="kl">${o.icon ? ic(o.icon, 15) : ''}<span>${label}</span></div><div class="kv ${o.cls || ''}"${cnt(o.to, o.k)} title="${esc(o.full || '')}">${val}</div><div class="kd">${dt}${dt && sub ? '<span class="dot">·</span>' : ''}<span class="mut">${sub || ''}</span></div>${o.spark || ''}</div>`;
 };
 
 function nice(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
