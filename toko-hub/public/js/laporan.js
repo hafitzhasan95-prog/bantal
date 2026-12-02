@@ -135,6 +135,7 @@ function cardPembeli(r) {
   const sel = pv.persenBaru != null && ps.persenBaru != null ? (ps.persenBaru - pv.persenBaru) * 100 : null;
   const pill = sel == null ? '' : `<span class="pill ${Math.abs(sel) < 1 ? '' : sel > 0 ? 'good' : 'warn'}">${Math.abs(sel) < 1 ? 'Sama seperti' : sel > 0 ? `Pembeli baru naik ${dec(sel, 0)} poin dari` : `Pembeli baru turun ${dec(-sel, 0)} poin dari`} ${namaPeriode(r.periode)} (${pc0(pv.persenBaru)})</span>`;
   const totalFq = fq.satu + fq.dua + fq.tigaPlus;
+  const riwayat = p.dataSejak ? Math.round((Date.parse(S.me.today) - Date.parse(p.dataSejak)) / 86400e3) : 0;
   return card('Pembeli baru vs lama', ket + `<div class="grid g2" style="margin:0;align-items:center">
     <div class="dsplit">${donut([{ l: 'Pembeli baru', v: ps.baru, c: 'c1' }, { l: 'Pembeli lama', v: ps.lama, c: 'c2' }], { center: pc0(ps.persenBaru), sub: 'pembeli baru' })}
       <div class="kv2">
@@ -147,7 +148,7 @@ function cardPembeli(r) {
       <div class="kd" style="justify-content:space-between;margin-top:6px"><span><i class="dot-k c1"></i>Baru <b>${rpS(om.baru)}</b> (${pctS(om.persenBaru)})</span><span><i class="dot-k c2"></i>Lama <b>${rpS(om.lama)}</b> (${pctS(om.persenLama)})</span></div>
       <div class="sech2">Seberapa sering mereka membeli (seluruh riwayat)</div>
       ${hbars([{ l: 'Beli 1 kali', v: fq.satu, r: rv(num(fq.satu), totalFq ? pc0(fq.satu / totalFq) : '') }, { l: 'Beli 2 kali', v: fq.dua, c: 'c2', r: rv(num(fq.dua), totalFq ? pc0(fq.dua / totalFq) : '') }, { l: 'Beli 3 kali atau lebih', v: fq.tigaPlus, c: 'c3', r: rv(num(fq.tigaPlus), totalFq ? pc0(fq.tigaPlus / totalFq) : '') }], { max: Math.max(1, fq.satu, fq.dua, fq.tigaPlus) })}</div></div>
-    <div class="lchips" style="margin-top:12px">${pill}${p.awalData ? '<span class="pill warn">Periode ini mencakup awal data: pembeli lama sebelum itu terlihat sebagai baru</span>' : ''}</div>
+    <div class="lchips" style="margin-top:12px">${pill}${p.awalData ? '<span class="pill warn">Periode ini mencakup awal data: pembeli lama sebelum itu terlihat sebagai baru</span>' : ''}${riwayat < 120 && !p.awalData ? `<span class="pill warn">Riwayat pembeli baru ${num(riwayat)} hari: yang membeli sebelum ${tp(p.dataSejak)} terhitung baru, jadi pembeli lama sebenarnya bisa lebih banyak</span>` : ''}</div>
     <p class="small mut" style="margin:8px 0 0">${p.dataSejak ? `Riwayat pembeli tersimpan sejak ${tp(p.dataSejak)}. ` : ''}${p.tanpaData.pesanan ? `${num(p.tanpaData.pesanan)} pesanan (${rpS(p.tanpaData.omzet)}) tanpa data pembeli tidak ikut dihitung. ` : ''}Nama pembeli tidak disimpan; hanya kode acak satu arah.</p>`);
 }
 
