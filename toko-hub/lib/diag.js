@@ -168,3 +168,13 @@ export async function runRekon(spec = {}) {
     webhook: { terakhir: await getSetting('tiktok_webhook_last'), tandaTangan: await getSetting('tiktok_webhook_sig') },
     silang: cross, hilangDiDatabase: missingInDb, hilangDiTikTok: missingInTikTok, nilaiSama: subTotalEqual, nilaiBeda: subTotalDiff, contohBeda: diffs, tanggalBeda: dayMismatch, analitik: analytics };
 }
+
+// Daftar produk di database (judul · varian, stok, ada/tidaknya modal, terjual 30 hari): untuk menyusun aturan modal per produk. Nama produk adalah judul etalase (bukan data pribadi).
+export async function runProduk() {
+  const day = today(), rows = await db.all(`SELECT p.shop_id, p.sku, p.name, p.hpp IS NOT NULL AS ada_modal, p.stock,
+      COALESCE((SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id=p.shop_id AND i.sku=p.sku AND o.day >= ?), 0)::int AS qty30,
+      COALESCE((SELECT MAX(i.name) FROM order_items i WHERE i.sku=p.sku), '') AS nama_pesanan
+    FROM products p ORDER BY qty30 DESC, p.name LIMIT 200`, [addDays(day, -29)]);
+  const orphan = await db.all(`SELECT i.sku, MAX(i.name) AS nama, SUM(i.qty)::int AS qty30 FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.shop_id=o.shop_id AND p.sku=i.sku WHERE o.day >= ? AND p.sku IS NULL GROUP BY i.sku ORDER BY qty30 DESC LIMIT 50`, [addDays(day, -29)]);
+  return { ok: true, produk: rows.map(r => ({ nama: r.name, namaPesanan: r.nama_pesanan, skuPanjang: String(r.sku).length, adaModal: r.ada_modal, stok: r.stock, qty30: r.qty30 })), tanpaKatalog: orphan.map(r => ({ nama: r.nama, qty30: r.qty30 })) };
+}

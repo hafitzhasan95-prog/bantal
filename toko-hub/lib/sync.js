@@ -5,6 +5,7 @@ import { logEvent } from './connlog.js';
 import * as tiktok from './connectors/tiktok.js';
 import * as shopee from './connectors/shopee.js';
 import { sleep } from './connectors/http.js';
+import { applyHppRules } from './hpp.js';
 
 const conn = { tiktok, shopee };
 const LOCK_TTL = 6 * 60e3;   // sedikit di atas batas durasi fungsi (300 dtk); kunci otomatis lepas jika fungsi mati di tengah jalan
@@ -158,6 +159,7 @@ export async function syncShop(shop, { deep = true } = {}) {
     const first = !shop.last_sync; let win;
     const data = await c.fetchAll(t, { ...shop, extra: JSON.parse(shop.extra || '{}') }, addDays(today(), win = first ? -90 : deep ? -35 : -14), today());
     await persist(shop.id, data);
+    await applyHppRules().catch(e => console.error('aturan modal:', e.message));   // produk baru/berubah langsung mendapat modal dari aturan
     if (data.orders.length > 200) await analyzeTables('orders', 'order_items', 'products');
     await db.run('UPDATE shops SET last_sync=?, last_error=? WHERE id=?', [new Date().toISOString(), data.warning || null, shop.id]);
     await logEvent(shop.platform, 'sinkron ' + shop.name, true, `${data.orders.length} pesanan${statsNote(data.stats)}, ${data.products.length} produk, jendela ${-win} hari` + (data.warning ? ' | catatan: ' + data.warning : ''));

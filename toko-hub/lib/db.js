@@ -110,7 +110,21 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
+// ---- Aturan modal (HPP) per produk & variasi ----
+// Satu aturan = "judul produk mengandung X" + "variasi mengandung Y" (huruf besar/kecil, spasi, dan tanda baca diabaikan) -> modal. Aturan yang paling spesifik (teks terpanjang) menang;
+// modal yang diisi manual (hpp_src='manual') tidak pernah ditimpa. Produk bernama "Judul · Variasi" (format sinkron TikTok).
+export const HPP_MATCH = `th_norm(regexp_replace(p.name, ' · [^·]*$', '')) LIKE '%' || th_norm(r.produk) || '%'
+  AND (th_norm(r.varian) = '' OR th_norm(CASE WHEN position(' · ' in p.name) > 0 THEN regexp_replace(p.name, '^.* · ', '') ELSE '' END) LIKE '%' || th_norm(r.varian) || '%')
+  AND th_norm(r.produk) <> ''`;
+export const HPP_APPLY_SQL = `
+WITH best AS (
+  SELECT DISTINCT ON (p.id) p.id AS pid, r.hpp FROM products p JOIN hpp_rules r ON ${HPP_MATCH}
+  ORDER BY p.id, length(th_norm(r.produk) || th_norm(r.varian)) DESC, r.id
+)
+UPDATE products p SET hpp = b.hpp, hpp_src = 'aturan' FROM best b WHERE p.id = b.pid AND (p.hpp_src = 'aturan' OR (p.hpp IS NULL AND p.hpp_src IS NULL));
+UPDATE products p SET hpp = NULL, hpp_src = NULL WHERE p.hpp_src = 'aturan' AND NOT EXISTS (SELECT 1 FROM hpp_rules r WHERE ${HPP_MATCH});
+`;
 const NOW_TS = `to_char(timezone('utc', now()), 'YYYY-MM-DD HH24:MI:SS')`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, value TEXT);
@@ -252,6 +266,22 @@ CREATE TABLE IF NOT EXISTS upload_chunks(    -- unggahan Excel besar dipecah (ba
   upload_id TEXT NOT NULL, idx INTEGER NOT NULL, user_id INTEGER, data BYTEA NOT NULL, created BIGINT NOT NULL,
   PRIMARY KEY(upload_id, idx)
 );
+-- ---- v7: aturan modal (HPP) per produk & variasi ----
+CREATE OR REPLACE FUNCTION th_norm(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $f$ SELECT regexp_replace(lower(coalesce(t, '')), '[^a-z0-9]+', '', 'g') $f$;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS hpp_src TEXT;   -- NULL | 'manual' | 'aturan'
+CREATE TABLE IF NOT EXISTS hpp_rules(
+  id SERIAL PRIMARY KEY, produk TEXT NOT NULL, varian TEXT NOT NULL DEFAULT '', hpp DOUBLE PRECISION NOT NULL,
+  created_at TEXT DEFAULT ${NOW_TS}
+);
+-- Daftar modal awal dari pemilik toko (diisi SEKALI saat tabel aturan pertama dibuat; bisa diubah/dihapus di menu Toko). "spakbor" = kata pada judul etalase.
+INSERT INTO hpp_rules(produk, varian, hpp)
+  SELECT v.p, v.v, v.h FROM (VALUES
+    ('accuro', '250ml', 4000), ('accuro', '500ml', 6000), ('ultragloss', '100ml', 14000), ('ultragloss', '250ml', 20000), ('foam cleaner', '', 29000),
+    ('spakbor', 'Pick Up (40x30cm)', 17250), ('spakbor', 'L300 (30x25cm)', 9200), ('spakbor', 'Truk Fuso (70x60cm)', 40250), ('spakbor', 'Truk (50x30cm)', 17250),
+    ('spakbor', 'Truk (70x50cm)', 40250), ('spakbor', 'Truk Dump (50x40cm)', 17250), ('spakbor', 'Truk (60x40cm)', 40250)
+  ) AS v(p, v, h) WHERE NOT EXISTS (SELECT 1 FROM settings WHERE k = 'hpp_seed_v1');
+INSERT INTO settings(k, value) VALUES('hpp_seed_v1', to_char(now(), 'YYYY-MM-DD')) ON CONFLICT(k) DO NOTHING;
+${HPP_APPLY_SQL}
 -- ---- v6: Iklan (pesanan/klik/tayangan dari iklan, dan rincian per kampanye/materi) ----
 ALTER TABLE ad_spend ADD COLUMN IF NOT EXISTS orders INTEGER;
 ALTER TABLE ad_spend ADD COLUMN IF NOT EXISTS impressions BIGINT;

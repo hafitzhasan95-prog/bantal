@@ -15,12 +15,13 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon, runProduk } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
 import { iklanReport, mapRows, sheetsToObjects, importIklan } from './iklan.js';
 import { SECURITY_HEADERS } from './security.js';
+import { listHppRules, saveHppRule, deleteHppRule, applyHppRules } from './hpp.js';
 import { readXlsx } from './xlsx.js';
 
 // Kode pengaturan awal (dipakai SEKALI untuk membuat akun Pemilik). Memakai APP_PASSWORD; jika kosong dan berjalan di komputer sendiri, dibuat acak.
@@ -101,6 +102,7 @@ function routePerm(m, p) {
   if (/^\/api\/(me|logout|setup-status)$/.test(p) || p.startsWith('/api/account/')) return null;
   if (/^\/api\/(users|audit)/.test(p)) return ['tim:kelola'];
   if (p === '/api/connlog') return ['toko:kelola'];
+  if (/^\/api\/hpp-rules/.test(p)) return [w ? 'data:ubah' : 'keuangan:lihat'];   // modal adalah data keuangan
   if (p === '/api/pesanan/cek') return ['toko:kelola'];   // memanggil API TikTok dan menulis ke database
   if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
@@ -151,6 +153,10 @@ async function api(req, res, url) {
   if (p === '/api/diag/laporan' && diagEnabled()) {   // angka saja (tanpa nama/kode pembeli): ringkasan Pesanan + rekonsiliasi dengan analitik TikTok
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runLaporan(spec));
+  }
+  if (p === '/api/diag/produk' && diagEnabled()) {   // daftar produk (judul, varian, stok, terjual 30 hari)
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    return send(res, 200, await runProduk());
   }
   if (p === '/api/diag/rekon' && diagEnabled()) {   // angka saja: rekonsiliasi pesanan satu hari antara TikTok dan database
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
@@ -238,9 +244,17 @@ async function api(req, res, url) {
   if (p === '/api/demo' && m === 'DELETE') { await deleteDemo(); await audit(user, ip, 'demo-hapus', ''); return send(res, 200, { ok: true }); }
   if (p === '/api/demo' && m === 'POST') { return send(res, 200, { ok: await seedDemo() }); }
 
+  // --- Aturan modal per produk & variasi
+  if (p === '/api/hpp-rules' && m === 'GET') return send(res, 200, await listHppRules());
+  if (p === '/api/hpp-rules' && m === 'POST') {
+    try { const r = await saveHppRule(body); await audit(user, ip, 'aturan-modal', `${body.produk} / ${body.varian || '*'} = ${body.hpp}`); return send(res, 200, { ok: true, ...r, ...(await listHppRules()) }); }
+    catch (e) { if (e.status) return send(res, e.status, { error: e.message }); throw e; }
+  }
+  if ((mm = p.match(/^\/api\/hpp-rules\/(\d+)$/)) && m === 'DELETE') { await deleteHppRule(mm[1]); await audit(user, ip, 'aturan-modal-hapus', mm[1]); return send(res, 200, { ok: true, ...(await listHppRules()) }); }
+
   // --- Produk (modal/HPP & stok)
   if (p === '/api/products-list') {
-    let rows = await db.all(`SELECT sku, MAX(name) AS name, AVG(hpp) AS hpp, SUM(stock) AS stock, MIN(min_stock) AS min_stock, COUNT(*) AS shops, SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) AS kosong FROM products GROUP BY sku ORDER BY (SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) > 0) DESC, MAX(name)`);
+    let rows = await db.all(`SELECT sku, MAX(name) AS name, AVG(hpp) AS hpp, SUM(stock) AS stock, MIN(min_stock) AS min_stock, MAX(hpp_src) AS hpp_src, COUNT(*) AS shops, SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) AS kosong FROM products GROUP BY sku ORDER BY (SUM(CASE WHEN hpp IS NULL THEN 1 ELSE 0 END) > 0) DESC, MAX(name)`);
     if (!can(user, 'keuangan:lihat')) rows = rows.map(({ hpp, kosong, ...r }) => r);   // modal adalah data keuangan
     return send(res, 200, rows);
   }
@@ -249,7 +263,7 @@ async function api(req, res, url) {
     const hpp = body.hpp === undefined ? undefined : (body.hpp === '' || body.hpp === null ? null : Number(body.hpp));
     if (hpp != null && !Number.isFinite(hpp)) return send(res, 400, { error: 'Modal harus berupa angka.' });
     if (body.hpp !== undefined) await audit(user, ip, 'modal-ubah', `${sku} = ${hpp == null ? '(kosong)' : hpp}`);
-    if (hpp !== undefined) await db.run('UPDATE products SET hpp=? WHERE sku=?', [hpp, sku]);
+    if (hpp !== undefined) { await db.run("UPDATE products SET hpp=?, hpp_src=CASE WHEN ?::float8 IS NULL THEN NULL ELSE 'manual' END WHERE sku=?", [hpp, hpp, sku]); if (hpp == null) await applyHppRules(); }   // diisi manual = tidak ditimpa aturan; dikosongkan = aturan boleh mengisi lagi
     if (hpp != null) await db.run('UPDATE samples SET cost=qty*?::float8 WHERE sku=? AND COALESCE(cost,0)=0', [hpp, sku]);
     if (body.min_stock !== undefined) await db.run('UPDATE products SET min_stock=? WHERE sku=?', [Math.round(Number(body.min_stock)) || 0, sku]);
     return send(res, 200, { ok: true });
@@ -282,7 +296,7 @@ async function api(req, res, url) {
     const rows = parseCsv(body.text); let n = 0;
     const valid = rows.map(r => ({ sku: r.sku || r.kode || r.kode_sku, h: num(r.hpp ?? r.modal ?? r.harga_modal) })).filter(x => x.sku && x.h != null);
     const last = [...new Map(valid.map(x => [x.sku, x])).values()], hit = new Set();
-    await tx(async t => { for (const part of chunks(last, 5000)) for (const r of (await t.run('UPDATE products pr SET hpp=v.h FROM unnest(?::text[], ?::float8[]) AS v(sku, h) WHERE pr.sku=v.sku RETURNING pr.sku', [part.map(x => x.sku), part.map(x => x.h)])).rows) hit.add(r.sku); });
+    await tx(async t => { for (const part of chunks(last, 5000)) for (const r of (await t.run('UPDATE products pr SET hpp=v.h, hpp_src=\'manual\' FROM unnest(?::text[], ?::float8[]) AS v(sku, h) WHERE pr.sku=v.sku RETURNING pr.sku', [part.map(x => x.sku), part.map(x => x.h)])).rows) hit.add(r.sku); });
     for (const x of valid) if (hit.has(x.sku)) n++;
     return send(res, 200, { ok: true, diperbarui: n, dilewati: rows.length - n });
   }
