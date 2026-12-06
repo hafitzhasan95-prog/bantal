@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 // ---- Aturan modal (HPP) per produk & variasi ----
 // Satu aturan = "judul produk mengandung X" + "variasi mengandung Y" (huruf besar/kecil, spasi, dan tanda baca diabaikan) -> modal. Aturan yang paling spesifik (teks terpanjang) menang;
 // modal yang diisi manual (hpp_src='manual') tidak pernah ditimpa. Produk bernama "Judul · Variasi" (format sinkron TikTok).
@@ -265,6 +265,20 @@ CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, held_until BIGINT NOT NU
 CREATE TABLE IF NOT EXISTS upload_chunks(    -- unggahan Excel besar dipecah (batas badan permintaan Vercel 4,5 MB)
   upload_id TEXT NOT NULL, idx INTEGER NOT NULL, user_id INTEGER, data BYTEA NOT NULL, created BIGINT NOT NULL,
   PRIMARY KEY(upload_id, idx)
+);
+-- ---- v8: Iklan dari ekspor TikTok Ads (data per video selama satu periode) + catatan impor ----
+CREATE TABLE IF NOT EXISTS ad_videos(
+  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL, product_id TEXT NOT NULL DEFAULT '',
+  title TEXT, username TEXT, product_name TEXT, auth_type TEXT, auth_status TEXT, posted TEXT,
+  spend DOUBLE PRECISION NOT NULL DEFAULT 0, revenue DOUBLE PRECISION DEFAULT 0, orders INTEGER DEFAULT 0,
+  impressions BIGINT DEFAULT 0, clicks BIGINT DEFAULT 0, view2 DOUBLE PRECISION, view6 DOUBLE PRECISION, auto_made INTEGER DEFAULT 0,
+  PRIMARY KEY(shop_id, video_id, product_id)
+);
+CREATE INDEX IF NOT EXISTS ix_ad_videos_user ON ad_videos(shop_id, lower(username));
+CREATE TABLE IF NOT EXISTS ad_imports(
+  id SERIAL PRIMARY KEY, shop_id INTEGER REFERENCES shops(id) ON DELETE CASCADE, kind TEXT NOT NULL,   -- harian | video
+  day_from TEXT, day_to TEXT, n_rows INTEGER DEFAULT 0, file TEXT, user_name TEXT, at TEXT DEFAULT ${NOW_TS}
 );
 -- ---- v7: aturan modal (HPP) per produk & variasi ----
 CREATE OR REPLACE FUNCTION th_norm(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $f$ SELECT regexp_replace(lower(coalesce(t, '')), '[^a-z0-9]+', '', 'g') $f$;

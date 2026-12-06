@@ -19,7 +19,7 @@ import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon,
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
-import { iklanReport, mapRows, sheetsToObjects, importIklan } from './iklan.js';
+import { iklanReport, daftarVideo, mapRows, mapVideos, jenisFile, periodeDariNama, sheetsToObjects, importIklan, importVideos, hapusDataIklan } from './iklan.js';
 import { SECURITY_HEADERS } from './security.js';
 import { listHppRules, saveHppRule, deleteHppRule, applyHppRules } from './hpp.js';
 import { laporan, operasi, simpanTarget } from './laporan.js';
@@ -109,10 +109,10 @@ function routePerm(m, p) {
   if (p === '/api/pesanan/cek') return ['toko:kelola'];   // memanggil API TikTok dan menulis ke database
   if (/^\/api\/(sync|demo|uji-kreator)$/.test(p) || (w && /^\/api\/shops\/\d+(\/sync)?$/.test(p))) return ['toko:kelola'];
   if (p === '/api/shops' || p === '/api/products-list') return ANY_VIEW;
-  if (w && /^\/api\/(products\/|ads$|import\/)/.test(p)) return ['data:ubah'];
+  if (w && /^\/api\/(products\/|ads$|ads\/reset$|import\/)/.test(p)) return ['data:ubah'];
   if (/^\/api\/(kreator\/(cek-tarif|engagement)|broadcast\/render)$/.test(p)) return ['kreator:lihat'];   // hitung saja, tidak mengubah data
   if (/^\/api\/(creators|samples|kreator|kampanye|posts|broadcast|reward|spk)/.test(p)) return [w ? 'kreator:ubah' : 'kreator:lihat'];
-  if (/^\/api\/(home|summary|daily|products|ads|alerts|analisa|live|pesanan|analisa-harian|laporan|laporan\/export|operasi)$/.test(p)) return ['keuangan:lihat'];
+  if (/^\/api\/(home|summary|daily|products|ads|ads\/video|ads\/export|alerts|analisa|live|pesanan|analisa-harian|laporan|laporan\/export|operasi)$/.test(p)) return ['keuangan:lihat'];
   return ['tim:kelola'];   // rute tidak dikenal: paling ketat
 }
 
@@ -242,6 +242,14 @@ async function api(req, res, url) {
   if (p === '/api/daily') return send(res, 200, { series: await series(f) });
   if (p === '/api/products') return send(res, 200, await productReport(f, { includeAds: q.ads !== '0', includeSamples: q.samples !== '0' }));
   if (p === '/api/ads' && m === 'GET') return send(res, 200, await iklanReport(f));
+  if (p === '/api/ads/video' && m === 'GET') return send(res, 200, await daftarVideo(f, q));   // tabel video: urut / saring / halaman
+  if (p === '/api/ads/export' && m === 'GET') {   // CSV (titik koma + BOM): data video lengkap, atau total harian pada rentang tanggal terpilih
+    const harian = q.jenis === 'harian';
+    const csv = harian ? toCsv((await iklanReport(f)).daily, [['day', 'Tanggal'], ['iklan', 'Biaya iklan (Rp)'], ['omzetIklan', 'Omzet iklan (Rp)'], ['pesanan', 'Pesanan iklan'], [x => (x.roas == null ? '' : Math.round(x.roas * 100) / 100), 'ROAS'], ['omzet', 'Omzet toko (Rp)']])
+      : toCsv((await daftarVideo(f, { ...q, all: 1, sort: q.sort || 'biaya' })).rows, [['id', 'ID video'], ['akun', 'Akun'], ['jenis', 'Jenis otorisasi'], ['produk', 'Produk'], ['judul', 'Judul video'], ['posted', 'Tanggal posting'], ['biaya', 'Biaya (Rp)'], ['omzet', 'Omzet iklan (Rp)'], ['pesanan', 'Pesanan'],
+        [x => (x.roas == null ? '' : Math.round(x.roas * 100) / 100), 'ROAS'], ['tayang', 'Impresi'], ['klik', 'Klik'], [x => (x.ctr == null ? '' : Math.round(x.ctr * 10000) / 100), 'CTR (%)'], [x => (x.cvr == null ? '' : Math.round(x.cvr * 10000) / 100), 'Klik jadi pesanan (%)'], [x => (x.hook2 == null ? '' : Math.round(x.hook2 * 10000) / 100), 'Tayang 2 detik (%)'], ['label', 'Penilaian'], ['alasan', 'Alasan']]);
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="iklan-${harian ? 'harian-' + f.from + '-' + f.to : 'video'}.csv"`, 'cache-control': 'no-store' }); res.end(csv); return;
+  }
   if (p === '/api/alerts') return send(res, 200, await buildAlerts());
   if (p === '/api/analisa') return send(res, 200, await analyze(f));
   if (p === '/api/creators' && m === 'GET') {
@@ -290,17 +298,29 @@ async function api(req, res, url) {
   }
 
   // --- Iklan manual
-  if (p === '/api/import/iklan' && m === 'POST') {   // CSV (teks) atau Excel (base64); kolom dikenali dari nama alternatif, hasil pengenalannya dikembalikan
+  if (p === '/api/import/iklan' && m === 'POST') {   // CSV (teks) atau Excel (base64); jenis file (harian / per video) dan kolomnya dikenali otomatis, hasil pengenalannya dikembalikan
     const shop = Number(body.shop_id); if (!shop || !(await db.get('SELECT 1 AS x FROM shops WHERE id=?', [shop]))) return send(res, 400, { error: 'Pilih toko dulu.' });
-    const opt = { defaultDay: dateStr(body.default_day) || undefined }; let r;
+    const opt = { defaultDay: dateStr(body.default_day) || undefined }; let r, jenis = 'harian';
+    const baca = rows => { jenis = jenisFile(rows.length ? Object.keys(rows[0]) : []); return jenis === 'video' ? mapVideos(rows) : mapRows(rows, opt); };
     try {
-      if (body.file_b64) r = mapRows(sheetsToObjects(readXlsx(Buffer.from(String(body.file_b64), 'base64'))), opt);
-      else { const lines = String(body.text || '').split(/\r?\n/); let first; for (let k = 0; k < Math.min(12, lines.length); k++) { r = mapRows(parseCsv(lines.slice(k).join('\n')), opt); first ||= r; if (!r.error) break; } if (r && r.error) r = first; }   // gagal semua: laporkan hasil dari baris pertama (judul sebenarnya), bukan percobaan terakhir   // abaikan baris pembuka sebelum judul kolom
+      if (body.file_b64) r = baca(sheetsToObjects(readXlsx(Buffer.from(String(body.file_b64), 'base64'))));
+      else { const lines = String(body.text || '').split(/\r?\n/); let first, fj; for (let k = 0; k < Math.min(12, lines.length); k++) { r = baca(parseCsv(lines.slice(k).join('\n'))); if (!first) { first = r; fj = jenis; } if (!r.error) break; } if (r && r.error) { r = first; jenis = fj; } }   // gagal semua: laporkan hasil dari baris pertama (judul sebenarnya), bukan percobaan terakhir; abaikan baris pembuka sebelum judul kolom
     } catch (e) { if (isInternal(e)) throw e; return send(res, 400, { error: e.message }); }
     if (!r || r.error) return send(res, 400, { error: r?.error || 'File kosong.', dikenali: r?.dikenali, tidakDikenali: r?.tidakDikenali });
-    if (!r.items.length) return send(res, 400, { error: 'Tidak ada baris yang bisa dibaca (tanggal atau biaya kosong).', dikenali: r.dikenali, tidakDikenali: r.tidakDikenali });
-    const sum = await importIklan(shop, r.items); await audit(user, ip, 'impor-iklan', `${sum.baris} baris, ${sum.hari} hari`);
-    return send(res, 200, { ok: true, ...sum, dilewati: r.dilewati, barisTotalDiabaikan: r.barisTotalDiabaikan, dikenali: r.dikenali, tidakDikenali: r.tidakDikenali });
+    if (!r.items.length) return send(res, 400, { error: jenis === 'video' ? 'Tidak ada baris video yang bisa dibaca (ID video atau biaya kosong).' : 'Tidak ada baris yang bisa dibaca (tanggal atau biaya kosong).', dikenali: r.dikenali, tidakDikenali: r.tidakDikenali });
+    const file = String(body.filename || '').slice(0, 200) || null, ex = { dikenali: r.dikenali, tidakDikenali: r.tidakDikenali, dilewati: r.dilewati, jumlah: r.jumlah };
+    if (jenis === 'video') {
+      const per = (dateStr(body.from) && dateStr(body.to) && dateStr(body.from) <= dateStr(body.to) ? { dari: dateStr(body.from), sampai: dateStr(body.to) } : null) || periodeDariNama(file) || { dari: null, sampai: null };
+      const sum = await importVideos(shop, r.items, { ...per, file, user: user.username }); await audit(user, ip, 'impor-iklan', `video: ${sum.video} baris`);
+      return send(res, 200, { ok: true, jenis, ...sum, periode: per.dari ? per : null, idRusak: r.idRusak, ...ex });
+    }
+    const sum = await importIklan(shop, r.items, { replace: body.replace === true, file, user: user.username }); await audit(user, ip, 'impor-iklan', `harian: ${sum.baris} baris, ${sum.hari} hari${body.replace === true ? ' (ganti semua)' : ''}`);
+    return send(res, 200, { ok: true, jenis, ...sum, barisTotalDiabaikan: r.barisTotalDiabaikan, cocok: r.cocok, totalFile: r.totalFile, ...ex });
+  }
+  if (p === '/api/ads/reset' && m === 'POST') {   // hapus SEMUA data iklan (satu toko, atau semua toko bila shop_id kosong); wajib konfirmasi
+    if (body.konfirmasi !== 'HAPUS') return send(res, 400, { error: 'Ketik HAPUS untuk mengonfirmasi.' });
+    const shop = Number(body.shop_id) || null, r = await hapusDataIklan(shop); await audit(user, ip, 'iklan-hapus', `${shop ? 'toko ' + shop : 'semua toko'}: ${r.harian} hari, ${r.video} video`);
+    return send(res, 200, { ok: true, ...r });
   }
   if (p === '/api/ads' && m === 'POST') {
     const shop = Number(body.shop_id), day = dateStr(body.day), spend = num(body.spend);

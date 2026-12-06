@@ -7,7 +7,7 @@ import { pageLaporan } from './js/laporan.js';
 import { fx, initMotion } from './js/charts.js';
 import { pageAnalisaHub, setAnalisaTab } from './js/analisa-hub.js';
 import { pageProduk, prodTable } from './js/produk.js';
-import { pageIklan } from './js/iklan.js';
+import { pageIklan, afterIklan } from './js/iklan.js';
 import { pageKreator, kreatorBody } from './js/kreator.js';
 import { pageAlerts } from './js/alerts.js';
 import { pageToko } from './js/toko.js';
@@ -19,7 +19,7 @@ const PAGES = {
   laporan: { label: 'Laporan', icon: 'file', fn: pageLaporan, perm: KEU, group: 'Utama' },
   analisa: { label: 'Analisa', icon: 'chart', fn: pageAnalisaHub, perm: KEU, group: 'Utama' },
   produk: { label: 'Produk', icon: 'box', fn: pageProduk, filter: true, after: prodTable, perm: KEU, group: 'Penjualan' },
-  iklan: { label: 'Iklan', icon: 'megaphone', fn: pageIklan, filter: true, perm: KEU, group: 'Penjualan' },
+  iklan: { label: 'Iklan', icon: 'megaphone', fn: pageIklan, after: afterIklan, filter: true, perm: KEU, group: 'Penjualan' },
   kreator: { label: 'Kreator', icon: 'users', fn: pageKreator, filter: true, after: kreatorBody, perm: ['kreator:lihat'], group: 'Penjualan' },
   toko: { label: 'Toko', icon: 'store', fn: pageToko, perm: ['toko:kelola', 'data:ubah'], group: 'Kelola' },
   tim: { label: 'Tim & keamanan', icon: 'shield', fn: pageTim, perm: ['tim:kelola'], group: 'Kelola' },

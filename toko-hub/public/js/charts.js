@@ -29,15 +29,15 @@ const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
 
 // ---------- Batang vertikal + penanda periode sebelumnya ----------
 // items: [{ l: label sumbu, t: label tooltip, v: nilai, p: nilai periode sebelumnya (opsional) }]
-export function bars(items, { fmt = rpS, h = 176, legend = ['Periode ini', 'Periode sebelumnya'], unit = '' } = {}) {
+export function bars(items, { fmt = rpS, h = 176, legend = ['Periode ini', 'Periode sebelumnya'], unit = '', pLabel = 'sebelumnya', cap = 0 } = {}) {   // cap = batas atas sumbu: batang di atasnya dipotong (kelas 'cut'); item.c = kelas tambahan batang (mis. 'neg' = merah); pLabel = sebutan penanda di tooltip
   if (!items.length) return '';
-  const n = items.length, hi = Math.max(1, ...items.map(i => Math.max(i.v || 0, i.p || 0))), top = nice(hi), every = Math.ceil(n / 12);
+  const n = items.length, hi = Math.max(1, ...items.map(i => Math.max(i.v || 0, i.p || 0))), top = nice(cap > 0 && cap < hi ? cap : hi), every = Math.ceil(n / (typeof innerWidth === 'number' && innerWidth < 640 ? 5 : 12));
   const hasP = items.some(i => i.p > 0), best = items.reduce((b, x, i) => ((x.v || 0) > (items[b].v || 0) ? i : b), 0), ticks = [top, top / 2, 0];
-  const tip = x => `${x.t || x.l} · ${fmt(x.v || 0)}${unit}${x.p != null ? ` (sebelumnya ${fmt(x.p)}${unit})` : ''}`;
+  const tip = x => `${x.t || x.l} · ${fmt(x.v || 0)}${unit}${x.p != null ? ` (${pLabel} ${fmt(x.p)}${unit})` : ''}`;
   return `<div class="bch" style="--h:${h}px"><div class="by">${ticks.map(t => `<span style="bottom:${t / top * 100}%">${esc(fmt(t).replace('Rp ', ''))}</span>`).join('')}</div>
     <div class="bplot">${ticks.map(t => `<i class="bg" style="bottom:${t / top * 100}%"></i>`).join('')}
     <div class="bcols">${items.map((x, i) => `<div class="bcol${i === best && x.v > 0 ? ' best' : ''}" style="--i:${i}" data-tip="${esc(tip(x))}" title="${esc(tip(x))}" tabindex="0" role="img" aria-label="${esc(tip(x))}">
-      <b class="bv" style="height:${x.v > 0 ? `max(2px,${clamp(x.v / top * 100)}%)` : '0'}"></b>${x.p > 0 ? `<u class="bp" style="bottom:${clamp(x.p / top * 100)}%"></u>` : ''}<span class="bl">${i % every === 0 ? esc(x.l) : ''}</span></div>`).join('')}</div></div></div>
+      <b class="bv${x.c ? ' ' + x.c : ''}${x.v > top ? ' cut' : ''}" style="height:${x.v > 0 ? `max(2px,${clamp(x.v / top * 100)}%)` : '0'}"></b>${x.p > 0 ? `<u class="bp" style="bottom:${clamp(x.p / top * 100)}%"></u>` : ''}<span class="bl">${i % every === 0 ? esc(x.l) : ''}</span></div>`).join('')}</div></div></div>
     <div class="legend2"><span><i class="lk a"></i>${esc(legend[0])}</span>${hasP ? `<span><i class="lk p"></i>${esc(legend[1])}</span>` : ''}</div>`;
 }
 
