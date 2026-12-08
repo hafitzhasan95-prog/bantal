@@ -15,7 +15,7 @@ import { logEvent, events } from './connlog.js';
 import { userFromRequest, can, publicUser, audit, ipAllowed, ROLES } from './auth.js';
 import { publicRoutes, privateRoutes } from './routes-akun.js';
 import { bg } from './bg.js';
-import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runRekon, runProduk, runLap } from './diag.js';
+import { diagEnabled, diagAuthorized, runDiag, runLaporan, runKreator, runKreatorAkurasi, runRekon, runProduk, runLap } from './diag.js';
 import { pesananReport } from './pesanan.js';
 import { analisaHarian } from './analisa-harian.js';
 import { kreatorRoutes } from './routes-kreator.js';
@@ -168,6 +168,10 @@ async function api(req, res, url) {
   if (p === '/api/diag/rekon' && diagEnabled()) {   // angka saja: rekonsiliasi pesanan satu hari antara TikTok dan database
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
     const spec = await readBody(req); return send(res, 200, await runRekon(spec));
+  }
+  if (p === '/api/diag/kreator-akurasi' && diagEnabled()) {   // angka saja: pesanan afiliasi TikTok vs database vs halaman Kreator
+    if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });
+    const spec = await readBody(req); return send(res, 200, await runKreatorAkurasi(spec));
   }
   if (p === '/api/diag/kreator' && diagEnabled()) {   // angka saja: ringkasan laporan Kreator pada data nyata
     if (m !== 'POST' || !diagAuthorized(req)) return send(res, 403, { error: 'Ditolak.' });

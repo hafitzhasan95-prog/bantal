@@ -8,9 +8,9 @@
 //  - nilai yang ditangkap antar langkah ({{nama}}) hanya hidup selama satu permintaan dan tidak dikembalikan.
 import crypto from 'node:crypto';
 import { tiktokAccess } from './sync.js';
-import { rawRead } from './connectors/tiktok.js';
+import { rawRead, fetchAffiliateOrders } from './connectors/tiktok.js';
 import { today, addDays } from './dates.js';
-import { laporanKreator, performaKreator, laporanVideo, rewardReport } from './kreator.js';
+import { laporanKreator, performaKreator, laporanVideo, rewardReport, ordersWithEcon } from './kreator.js';
 
 export const diagEnabled = () => String(process.env.DIAG_TOKEN || '').length >= 32;
 export const diagAuthorized = req => {
@@ -193,4 +193,60 @@ export async function runLap(spec = {}) {
     seri: { jenis: r.seri.jenis, titik: r.seri.sekarang.length, jumlahPesanan: sm('pesanan'), jumlahOmzet: sm('omzet') }, tempo: r.tempo, proyeksi: r.proyeksi, target: r.target,
     operasi: { kirim: op.kirim, stokPerluPerhatian: op.stok.length },
   };
+}
+
+// Akurasi angka kreator: membandingkan pesanan afiliasi di TikTok (penarik yang sama dengan sinkron) dengan yang tersimpan di database dan dengan yang ditampilkan halaman Kreator.
+// Hanya angka dan bentuk (tanpa nama, akun, atau id): selisih per kreator diberi nomor urut, bukan nama.
+const bare = v => String(v || '').toLowerCase().replace(/^@/, '');
+export async function runKreatorAkurasi(spec = {}) {
+  const { t, shop } = await tiktokAccess(spec.shop_id), days = Math.max(1, Math.min(Number(spec.days) || 30, 120)), to = today(), from = addDays(to, -(days - 1)), N = v => Number(v) || 0;
+  const cutoff = Math.floor(Date.parse(from + 'T00:00:00+07:00') / 1000);
+  const dist = {}, sums = {}, shape = { pesanan: null, sku: null }, bump = (m, k, v) => { (m[k] || (m[k] = {}))[v] = ((m[k] || {})[v] || 0) + 1; };
+  let nRaw = 0, nSku = 0, ordersMultiCreator = 0, skuNoCreator = 0;
+  const onRaw = o => {
+    nRaw++; if (!shape.pesanan) shape.pesanan = sample(o);
+    for (const [k, v] of Object.entries(o)) if (typeof v === 'string' && /status|type|currency|reason/i.test(k) && !PII_KEY.test(k) && v.length <= 40) bump(dist, 'pesanan.' + k, v);
+    const users = new Set();
+    for (const s of o.skus || []) {
+      nSku++; if (!shape.sku) shape.sku = sample(s);
+      if (s.creator_username) users.add(bare(s.creator_username)); else skuNoCreator++;
+      for (const [k, v] of Object.entries(s)) {
+        if (typeof v === 'string' && /status|type|currency|reason/i.test(k) && !PII_KEY.test(k) && v.length <= 40) bump(dist, 'sku.' + k, v);
+        if (v && typeof v === 'object' && !Array.isArray(v) && Number.isFinite(Number(v.amount)) && !PII_KEY.test(k)) sums['sku.' + k + '.amount'] = (sums['sku.' + k + '.amount'] || 0) + N(v.amount);
+        else if (typeof v === 'number' && !PII_KEY.test(k) && /quantity|count|qty/i.test(k)) sums['sku.' + k] = (sums['sku.' + k] || 0) + v;
+      }
+    }
+    if (users.size > 1) ordersMultiCreator++;
+  };
+  const r = await fetchAffiliateOrders(t, shop, { cutoff, onRaw });
+  const tt = new Map(r.rows.map(x => [x.order_no, x]));
+  const dbAll = await db.all('SELECT o.order_no, o.creator_id, o.commission, o.pstatus, COALESCE(o.is_sample,0) AS is_sample, o.day, c.handle, c.name FROM orders o LEFT JOIN creators c ON c.id=o.creator_id WHERE o.shop_id=? AND o.order_no = ANY(?::text[])', [shop.id, [...tt.keys()]]);
+  const dbBy = new Map(dbAll.map(x => [x.order_no, x]));
+  const dbLinked = await db.all('SELECT o.order_no, o.creator_id, o.commission, o.pstatus, o.status, COALESCE(o.is_sample,0) AS is_sample, o.day FROM orders o WHERE o.shop_id=? AND o.creator_id IS NOT NULL AND o.day BETWEEN ? AND ?', [shop.id, from, to]);
+  const cnt = (arr, f) => { const m = {}; for (const x of arr) { const k = f(x); m[k] = (m[k] || 0) + 1; } return m; };
+  let notInDb = 0, inDbNotLinked = 0, creatorDiff = 0, commDiff = 0, commDiffAbs = 0, commSame = 0, dayOutside = 0; const exDiff = [];
+  for (const [no, x] of tt) {
+    const d = dbBy.get(no); if (!d) { notInDb++; continue; }
+    if (d.creator_id == null) { inDbNotLinked++; continue; }
+    if (bare(d.handle) !== bare(x.creator) && bare(d.name) !== bare(x.creator)) creatorDiff++;
+    const df = N(d.commission) - N(x.commission);
+    if (Math.abs(df) > 0.5) { commDiff++; commDiffAbs += Math.abs(df); if (exDiff.length < 8) exDiff.push({ tiktok: N(x.commission), db: N(d.commission), pstatus: d.pstatus || null }); } else commSame++;
+    if (d.day < from) dayOutside++;
+  }
+  const dbLinkedNotInTT = dbLinked.filter(x => !tt.has(x.order_no));
+  const sum = (arr, k) => arr.reduce((a, x) => a + N(x[k]), 0), ttComm = sum(r.rows, 'commission');
+  // yang ditampilkan halaman Kreator (definisi penjualan: bukan sampel, bukan batal, bukan belum dibayar)
+  const ids = await shopIds({ platform: 'all', shop: shop.id }), L = inList(ids), app = await ordersWithEcon(L, from, to);
+  const appBy = new Map(); for (const x of app) { const k = x.o.creator_id; const a = appBy.get(k) || { n: 0, komisi: 0 }; a.n++; a.komisi += N(x.o.commission); appBy.set(k, a); }
+  const ttByC = new Map(); for (const x of r.rows) { const a = ttByC.get(bare(x.creator)) || { n: 0, komisi: 0 }; a.n++; a.komisi += N(x.commission); ttByC.set(bare(x.creator), a); }
+  const creators = await db.all('SELECT id, handle, name FROM creators'), keyOf = new Map(); for (const c of creators) { if (c.handle) keyOf.set(bare(c.handle), c.id); keyOf.set(bare(c.name), c.id); }
+  const perC = [...ttByC.entries()].map(([u, a]) => { const id = keyOf.get(u), p = id != null ? appBy.get(id) : null; return { tiktokPesanan: a.n, tiktokKomisi: Math.round(a.komisi), appPesanan: p ? p.n : 0, appKomisi: p ? Math.round(p.komisi) : 0, tanpaKreatorDiDb: id == null }; });
+  const selisih = perC.map(x => ({ ...x, d: x.tiktokKomisi - x.appKomisi })).filter(x => x.d !== 0 || x.tiktokPesanan !== x.appPesanan).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+  const rv = x => Math.round(x);
+  return { ok: true, jendela: { dari: from, sampai: to, hari: days }, penarikan: { halaman: r.pages, total_count: r.total, urutan: r.order, filter: r.filter, sort: r.sort, terpotong: r.truncated, paramNote: r.paramNote || null },
+    tiktok: { pesananMentah: nRaw, pesananBerkreator: r.rows.length, barisSku: nSku, skuTanpaKreator: skuNoCreator, pesananBanyakKreator: ordersMultiCreator, kreatorUnik: ttByC.size, komisi: rv(ttComm), sebaranNilai: dist, jumlahSku: Object.fromEntries(Object.entries(sums).map(([k, v]) => [k, rv(v)])) },
+    database: { tersambung: dbLinked.length, komisiTersambung: rv(sum(dbLinked, 'commission')), perPstatus: cnt(dbLinked, x => x.pstatus || 'NULL'), sampel: dbLinked.filter(x => x.is_sample).length, komisiDiPesananDibuangApp: rv(sum(dbLinked.filter(x => x.is_sample || ['CANCELLED', 'UNPAID'].includes(x.pstatus || (x.status === 'batal' ? 'CANCELLED' : 'X'))), 'commission')) },
+    silang: { tiktokTidakAdaDiTabelPesanan: notInDb, adaDiTabelTapiBelumTersambung: inDbNotLinked, kreatorBeda: creatorDiff, komisiSama: commSame, komisiBeda: commDiff, totalSelisihAbsolut: rv(commDiffAbs), contohKomisiBeda: exDiff, tersambungTapiTidakAdaDiTikTok: dbLinkedNotInTT.length, tanggalSebelumJendela: dayOutside },
+    halamanKreator: { pesananPenjualan: app.length, komisi: rv(app.reduce((a, x) => a + N(x.o.commission), 0)), kreatorBerjualan: appBy.size },
+    perKreator: { jumlahKreatorTikTok: perC.length, denganSelisih: selisih.length, tanpaKreatorDiDb: perC.filter(x => x.tanpaKreatorDiDb).length, contoh: selisih.slice(0, 12) } };
 }

@@ -219,7 +219,7 @@ const NOT_PARAM = /permission|scope|auth|token|signature|izin|version|Internal e
 // Hasil di toko nyata: TikTok mengembalikan pesanan TERLAMA dulu dan menolak filter create_time_ge/lt. Tanpa urutan menurun, tiap sinkron menyisir seluruh riwayat
 // (±2.600 pesanan = 53 halaman, ±22 dtk). Karena itu dicoba sort_field/sort_order (urutan menurun => berhenti dini); bila ditolak/diabaikan, tetap benar tapi menyisir semua.
 // Pesan penolakan asli dari TikTok dicatat (paramNote) supaya nama parameter yang benar bisa dipelajari dari Catatan koneksi.
-export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, budgetMs = 120000 } = {}) {
+export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, budgetMs = 120000, onRaw = null } = {}) {   // onRaw: dipanggil untuk tiap pesanan mentah dalam jendela (hanya untuk diagnostik)
   const ctx = { cipher: shop.extra.cipher }, nowS = Math.floor(Date.now() / 1000), t0 = Date.now();
   const rows = []; let token = '', pages = 0, total = null, order = '?', truncated = false, paramNote = '';
   let useFilter = !affNoFilter, useSort = !affNoSort;
@@ -245,6 +245,7 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
     if (order === '?' && times.length >= 2) order = times[0] >= times[times.length - 1] ? 'turun' : 'naik';
     for (const o of list) {
       if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan/ditolak API)
+      if (onRaw) onRaw(o);
       const per = new Map(), cont = new Map();
       for (const s of o.skus || []) {
         const u = String(s.creator_username || '').trim().replace(/^@/, ''); if (!u) continue;
