@@ -36,7 +36,7 @@ try {
   console.log('Beberapa instance, satu database');
   await ok('dua instance menyala bersamaan pada database KOSONG tanpa bentrok skema (kunci penasihat)', async () => {
     [A, B] = await Promise.all([startServer(common), startServer(common)]);
-    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '10');
+    assert.equal((await tdb.query("SELECT value FROM settings WHERE k='schema_version'")).rows[0].value, '11');
   });
   const a = client(A.base), b = client(B.base);
   await ok('setup di instance A; sesi (cookie) yang sama langsung sah di instance B', async () => {

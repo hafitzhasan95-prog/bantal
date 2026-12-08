@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 // ---- Aturan modal (HPP) per produk & variasi ----
 // Satu aturan = "judul produk mengandung X" + "variasi mengandung Y" (huruf besar/kecil, spasi, dan tanda baca diabaikan) -> modal. Aturan yang paling spesifik (teks terpanjang) menang;
 // modal yang diisi manual (hpp_src='manual') tidak pernah ditimpa. Produk bernama "Judul · Variasi" (format sinkron TikTok).
@@ -379,6 +379,14 @@ CREATE TABLE IF NOT EXISTS reward_payouts(
 ALTER TABLE reward_payouts ADD COLUMN IF NOT EXISTS adjust DOUBLE PRECISION NOT NULL DEFAULT 0;   -- penyesuaian manual (+/-) di atas bonus hasil hitungan
 ALTER TABLE reward_payouts ADD COLUMN IF NOT EXISTS adjust_note TEXT;
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS reward_level TEXT;   -- nama level reward (kosong = aturan Standar)
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS next_follow TEXT;   -- tanggal follow-up berikutnya (YYYY-MM-DD), dijadwalkan manual atau setelah menghubungi
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS follow_note TEXT;
+CREATE TABLE IF NOT EXISTS creator_contacts(   -- catatan tiap kali kreator dihubungi (bukan isi pesan, hanya jenis & catatan singkat)
+  id SERIAL PRIMARY KEY,
+  creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  day TEXT NOT NULL, jenis TEXT NOT NULL, note TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_creator_contacts ON creator_contacts(creator_id, day);
 `;
 
 let readyP;

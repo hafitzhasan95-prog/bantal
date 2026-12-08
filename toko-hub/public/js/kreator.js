@@ -5,7 +5,7 @@ import { hubTab } from './kreator-hub.js';
 const KS = { prospek: ['Calon', ''], dihubungi: ['Sudah dihubungi', 'info'], sampel_dikirim: ['Sampel dikirim', 'warn'], sudah_posting: ['Sudah posting', 'info'], aktif: ['Aktif jualan', 'ok'], berhenti: ['Berhenti', ''] };
 const SS = { dikirim: 'Dikirim', diterima: 'Sudah diterima', sudah_posting: 'Sudah posting', tidak_posting: 'Tidak posting' };
 const LB = { bintang: ['Sangat untung', 'ok'], baik: ['Untung', 'ok'], pantau: ['Dipantau', 'warn'], rugi: ['Belum balik modal', 'bad'], menunggu: ['Menunggu hasil', 'info'], baru: ['Baru', ''], berhenti: ['Berhenti', ''] };
-const TABS = [['laporan', 'Laporan'], ['daftar', 'Kreator'], ['video', 'Video'], ['iklan', 'Iklan'], ['kampanye', 'Kampanye'], ['sampel', 'Sampel'], ['reward', 'Reward'], ['alat', 'Alat']];
+const TABS = [['laporan', 'Laporan'], ['tugas', 'Tugas'], ['daftar', 'Kreator'], ['video', 'Video'], ['iklan', 'Iklan'], ['kampanye', 'Kampanye'], ['sampel', 'Sampel'], ['reward', 'Reward'], ['alat', 'Alat']];
 const kst = { tab: 'laporan', status: 'all', q: '', kind: 'all' };
 const KINDL = { kol: 'KOL', afiliasi: 'Afiliasi', ugc: 'UGC' };
 const tierOf = f => (f == null || f === '' || !(Number(f) >= 0) ? null : Number(f) < 1e4 ? 'Nano' : Number(f) < 1e5 ? 'Mikro' : Number(f) < 1e6 ? 'Makro' : 'Mega');   // sama dengan lib/kreator-tools.js

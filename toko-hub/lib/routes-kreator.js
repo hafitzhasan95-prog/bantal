@@ -6,6 +6,7 @@ import { num, dateStr, parseCsv } from './csv.js';
 import { today } from './dates.js';
 import { getSetting, setSetting } from './db.js';
 import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, setLevelKreator, bayarSemua, eksporReward, laporanKreator, pipelineKreator, cekTarif, monthRange, kreatorIklan } from './kreator.js';
+import { tugasKreator, selesaiTugas, jadwalFollow } from './tugas.js';
 import { engagement, parsePostUrl, hostTikTokOk, renderTemplate, waLink, waNumber, buatSpk, toCsv, VARIABEL } from './kreator-tools.js';
 
 const nz = v => (v === '' || v === undefined || v === null ? null : v);
@@ -53,6 +54,15 @@ export async function kreatorRoutes(c) {
   if (p === '/api/kreator/video' && m === 'GET') { const [a, b] = rangeQ(); return send(res, 200, await laporanVideo(f, a, b, { money })), true; }
   if (p === '/api/kreator/iklan' && m === 'GET') return money ? send(res, 200, await kreatorIklan(f)) : send(res, 403, { error: 'Data iklan hanya untuk peran dengan izin keuangan.' }), true;
   if (p === '/api/kreator/pipeline' && m === 'GET') return send(res, 200, await pipelineKreator()), true;
+  if (p === '/api/kreator/tugas' && m === 'GET') return send(res, 200, await tugasKreator({ toko: await pihak1() })), true;
+  if (p === '/api/kreator/tugas/selesai' && m === 'POST') {
+    const cid = Number(body.creator_id); if (!Number.isInteger(cid)) return bad(400, 'Kreator tidak valid.');
+    try { const r = await selesaiTugas(cid, body); await audit(user, ip, 'kreator-dihubungi', `${cid} ${String(body.jenis || 'kontak').slice(0, 12)} tunda=${Math.round(Number(body.tunda)) || 0}`); return send(res, 200, { ok: true, ...r }), true; } catch (e) { return bad(400, e.message); }
+  }
+  if (p === '/api/kreator/tugas/jadwal' && m === 'PUT') {
+    const cid = Number(body.creator_id); if (!Number.isInteger(cid)) return bad(400, 'Kreator tidak valid.');
+    try { const r = await jadwalFollow(cid, body); await audit(user, ip, 'kreator-jadwal', `${cid} ${r.nextFollow || 'hapus'}`); return send(res, 200, { ok: true, ...r }), true; } catch (e) { return bad(400, e.message); }
+  }
 
   // ---- Impor profil kreator dari CSV (akun, pengikut, jenis, bidang, kontak, tarif): memperbarui yang sudah ada dan menambah yang baru
   if (p === '/api/kreator/impor-profil' && m === 'POST') {

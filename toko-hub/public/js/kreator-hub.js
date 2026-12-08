@@ -28,7 +28,7 @@ const campOpts = blank => [...(blank ? [['', blank]] : []), ...H.camps.map(c => 
 
 export async function hubTab(tab, el) {
   el.innerHTML = '<div class="loading"><span class="spin"></span>Memuat data...</div>';
-  try { await loadLists(); await ({ laporan: tabLaporan, video: tabVideo, iklan: tabIklan, kampanye: tabKampanye, reward: tabReward, alat: tabAlat }[tab] || tabLaporan)(el); } catch (e) { el.innerHTML = empty(esc(e.message)); fail(e); }
+  try { await loadLists(); await ({ laporan: tabLaporan, tugas: tabTugas, video: tabVideo, iklan: tabIklan, kampanye: tabKampanye, reward: tabReward, alat: tabAlat }[tab] || tabLaporan)(el); } catch (e) { el.innerHTML = empty(esc(e.message)); fail(e); }
 }
 const rerender = () => { const el = $('#kBody'); if (el) hubTab(H.tab, el); };
 
@@ -121,6 +121,45 @@ async function tabIklan(el) {
   <div class="toolbar" style="margin-top:10px"><span class="mut small grow" id="ikInfo"></span><button class="btn" id="ikMore" data-h="ik-more">Tampilkan lebih banyak</button></div>
   <p class="mut small" style="margin:6px 0 0">Penilaian akun = gabungan video-videonya: titik impas berbobot biaya dari etalase masing-masing video. Komisi dan omzet afiliasi hanya terisi untuk akun yang sudah ada di database kreator, pada periode file video.</p>`;
   ikTabel();
+}
+
+// ===================== Tugas (rekrut -> kerja sama) =====================
+const TJ = { sampel: ['Sampel belum posting', 'warn'], follow: ['Jadwal follow-up', 'info'], dihubungi: ['Tanya lagi', 'info'], calon: ['Calon baru', ''] };
+const TUNDA = [[3, '3 hari'], [7, '7 hari'], [14, '14 hari'], [30, '30 hari'], [0, 'Tanpa jadwal']];
+async function tabTugas(el) {
+  H.tab = 'tugas';
+  const r = await api('/api/kreator/tugas'), s = r.ringkas, st = r.alur, ed = edit(); H.tugas = r;
+  const stat = (k, l) => `<span class="chip">${l} <b>${num(st[k] || 0)}</b></span>`, arrow = '<span class="mut">→</span>';
+  const rows = r.tugas.map(x => { const tj = TJ[x.jenis];
+    return `<tr><td><b>${esc(x.name)}</b><span class="sub">${esc(x.handle || '')}</span><span class="sub">${badge(tj[0], tj[1])}</span></td>
+    <td data-l="Alasan">${x.alasan.map(a => `<div>${esc(a)}</div>`).join('')}${x.sampel.length ? `<span class="sub">${esc(x.sampel.map(z => `${z.produk || 'sampel'} (${z.hari} hari)`).join(', '))}</span>` : ''}</td>
+    <td data-l="Terakhir dihubungi">${x.lastContact ? tgl(x.lastContact) : 'belum pernah'}${x.nextFollow ? `<span class="sub">jadwal ${tgl(x.nextFollow)}</span>` : ''}</td>
+    <td data-l="Aksi"><button class="btn sm primary" data-h="tg-open" data-id="${x.creator_id}">${ed ? 'Hubungi' : 'Lihat pesan'}</button>${x.nomorOk ? '' : '<span class="sub">nomor WhatsApp belum ada</span>'}</td></tr>`; }).join('');
+  el.innerHTML = `<div class="grid g4">${kpi('Perlu dihubungi', num(s.total), `per ${tgl(r.hariIni)}`, null, { icon: 'users' })}${kpi('Sampel belum posting', num(s.sampel), `sudah ≥ ${r.aturan.sampelMinHari} hari`, null, { icon: 'gift', cls: s.sampel ? 'down' : '' })}${kpi('Jadwal follow-up', num(s.follow), `${num(s.terjadwal)} terjadwal ke depan`, null, { icon: 'clock' })}${kpi('Calon & tanya lagi', num(s.calon + s.dihubungi), `tanpa kontak ≥ ${r.aturan.calonMinHari} hari`, null, { icon: 'megaphone' })}</div>
+  <div class="card" style="margin-top:14px"><div class="ch"><h3>Alur kerja sama</h3><span class="mut small">jumlah kreator di tiap tahap sekarang</span></div><div class="chips">${stat('prospek', 'Calon')}${arrow}${stat('dihubungi', 'Dihubungi')}${arrow}${stat('sampel_dikirim', 'Sampel dikirim')}${arrow}${stat('sudah_posting', 'Sudah posting')}${arrow}${stat('aktif', 'Aktif jualan')}${stat('berhenti', 'Berhenti')}</div></div>
+  <div class="card" style="margin-top:14px"><div class="ch"><h3>Tugas hari ini</h3><span class="mut small">${num(s.total)} kreator</span></div>
+  ${r.tugas.length ? `<div class="tw"><table class="at"><thead><tr><th>Kreator</th><th>Alasan</th><th>Terakhir dihubungi</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Semua beres: tidak ada yang perlu dihubungi hari ini.')}</div>
+  ${ed ? `<div class="card" style="margin-top:14px"><div class="ch"><h3>Jadwalkan follow-up</h3><span class="mut small">untuk kreator mana saja, tanpa harus menghubungi sekarang</span></div>
+    <form class="hform" data-hform="tg-jadwal"><div class="form3">${fld('Kreator', sel('creator_id', creatorOpts('Pilih kreator'), ''))}${fld('Tanggal follow-up', inp('next_follow', { type: 'date', req: true }))}${fld('Catatan (ikut ke draf pesan)', inp('follow_note', { ph: 'mis. tanya stok produk' }))}</div>
+    <div class="actions"><button class="btn primary">Simpan jadwal</button></div></form></div>` : ''}
+  ${r.catatan.map(note).join('')}`;
+}
+async function tgOpen(id) {
+  const r = H.tugas, x = r && r.tugas.find(z => z.creator_id === id); if (!x) return;
+  const ed = edit(), tj = TJ[x.jenis]; H.tgId = id;
+  let tpl = []; try { tpl = (await api('/api/broadcast/template')).templates.map(t => [t.id, t.name]); } catch { /* tanpa template tetap bisa memakai draf */ }
+  openModal(`<div class="mhead"><div><h2>${esc(x.name)}</h2><span class="mut">${esc(x.handle || '')}${x.contact ? ' · ' + esc(x.contact) : ''}</span></div></div>
+  <div style="margin:10px 0">${badge(tj[0], tj[1])} <span class="mut small">${esc(x.alasan.join(' · '))}</span></div>
+  ${x.riwayat.length ? `<div class="mut small" style="margin-bottom:8px">Riwayat kontak: ${esc(x.riwayat.map(h => `${tgl(h.day)} (${h.jenis}${h.note ? ': ' + h.note : ''})`).join('; '))}</div>` : ''}
+  <label class="f">Pesan WhatsApp (draf, bebas diubah sebelum dikirim)<textarea id="tgMsg" rows="6" style="width:100%;font:inherit;margin-bottom:10px">${esc(x.pesan)}</textarea></label>
+  ${tpl.length ? `<div class="form2">${fld('Atau pakai template Broadcast', sel('tpl', [['', '— pilih template —'], ...tpl], '', 'data-hchg="tg-tpl"'))}</div>` : ''}
+  <div class="actions noprint"><button class="btn" data-h="tg-copy">Salin pesan</button>${x.wa ? `<button class="btn primary" data-h="tg-wa" data-wa="${esc(x.wa)}">Buka WhatsApp</button>` : '<span class="mut small">Nomor WhatsApp belum diisi atau tidak valid: ubah data kreatornya dulu.</span>'}</div>
+  <div class="mut small" style="margin-top:6px">Pesan dikirim dari WhatsApp-mu sendiri; aplikasi tidak mengirim otomatis.</div>
+  ${ed ? `<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><h4 style="margin:0 0 8px">Setelah pesan terkirim</h4>
+  <form class="hform" data-hform="tg-done" data-id="${id}" data-jenis="${esc(x.jenis)}"><div class="form2">${fld('Follow-up lagi dalam', sel('tunda', TUNDA, r.aturan.tunda[x.jenis] ?? 3))}${fld('Catatan (opsional)', inp('note', { ph: 'mis. sudah kirim pesan pembuka' }))}</div><div class="actions"><button class="btn primary">Sudah dihubungi</button></div></form>
+  <h4 style="margin:14px 0 8px">Atau jadwalkan saja</h4>
+  <form class="hform" data-hform="tg-jadwal" data-id="${id}"><div class="form2">${fld('Tanggal follow-up', inp('next_follow', { type: 'date', val: x.nextFollow || '' }))}${fld('Catatan', inp('follow_note', { ph: 'mis. tanya stok', val: x.followNote || '' }))}</div><div class="actions"><button class="btn">Simpan jadwal</button></div></form>` : ''}
+  <div class="actions noprint" style="margin-top:12px"><button class="btn" data-close>Tutup</button></div>`, true);
 }
 
 // ===================== Kampanye =====================
@@ -283,6 +322,9 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('[data-h]'); if (!t || !$('#view')) return; const a = t.dataset.h;
   try {
     if (a === 'lap') { H.lap = t.dataset.v; return rerender(); }
+    if (a === 'tg-open') return tgOpen(Number(t.dataset.id));
+    if (a === 'tg-copy') { await navigator.clipboard.writeText($('#tgMsg').value); toast('Pesan disalin'); return; }
+    if (a === 'tg-wa') { window.open(t.dataset.wa + '?text=' + encodeURIComponent($('#tgMsg').value), '_blank', 'noopener'); return; }
     if (a === 'alat') { H.alat = t.dataset.v; return rerender(); }
     if (a === 'print') return doPrint('print-page');
     if (a === 'ik-more') { H.ik.n += 40; return ikTabel(); }
@@ -311,6 +353,11 @@ document.addEventListener('change', async e => {
     if (t.dataset.hchg === 'ik-lab') { H.ik.lab = t.value; H.ik.n = 40; return ikTabel(); }
     if (t.id === 'rwMonth') { H.month = t.value; return rerender(); }
     if (t.dataset.hchg === 'rw-level') { await api('/api/reward/level', { method: 'PUT', body: { creator_id: t.dataset.cr, level: t.value } }); toast('Level diperbarui'); return rerender(); }
+    if (t.dataset.hchg === 'tg-tpl') {
+      if (!t.value) return; const x = H.tugas.tugas.find(z => z.creator_id === H.tgId); if (!x) return;
+      const rr = await api('/api/broadcast/render', { method: 'POST', body: { template_id: t.value, creator_ids: [H.tgId], vars: { produk: x.sampel[0]?.produk || undefined } } }), row = rr.rows[0];
+      $('#tgMsg').value = row.text; toast(row.kosong.length ? 'Variabel belum terisi: ' + row.kosong.join(', ') + '. Lengkapi manual di kotak pesan.' : 'Template dipakai'); return;
+    }
     if (t.dataset.hchg === 'stage') { await api(`/api/kampanye/${t.dataset.camp}/kreator`, { method: 'POST', body: { creator_id: t.dataset.cr, stage: t.value, fee: t.dataset.fee, target_videos: t.dataset.tv } }); toast('Tahap diperbarui'); return; }
     if (t.dataset.hchg === 'tpl') { const x = H.tpl.templates.find(z => String(z.id) === t.value); $('#tplName').value = x ? x.name : ''; $('#tplBody').value = x ? x.body : ''; }
   } catch (er) { fail(er); }
@@ -321,6 +368,11 @@ document.addEventListener('submit', async e => {
   try {
     if (k === 'camp') { const id = f.dataset.id; await api(id ? '/api/kampanye/' + id : '/api/kampanye', { method: id ? 'PUT' : 'POST', body: d }); closeModal(); toast('Kampanye tersimpan'); refreshLists(); return rerender(); }
     if (k === 'camp-add') { await api(`/api/kampanye/${f.dataset.id}/kreator`, { method: 'POST', body: { ...d, stage: 'diajak' } }); toast('Kreator ditambahkan'); return campOpen(f.dataset.id); }
+    if (k === 'tg-done') { await api('/api/kreator/tugas/selesai', { method: 'POST', body: { creator_id: f.dataset.id, tunda: d.tunda, note: d.note, jenis: f.dataset.jenis } }); closeModal(); toast('Tercatat sudah dihubungi'); refreshLists(); return rerender(); }
+    if (k === 'tg-jadwal') {
+      const cid = f.dataset.id || d.creator_id; if (!cid) return toast('Pilih kreatornya dulu');
+      await api('/api/kreator/tugas/jadwal', { method: 'PUT', body: { creator_id: cid, next_follow: d.next_follow || '', follow_note: d.follow_note || '' } }); closeModal(); toast(d.next_follow ? 'Jadwal follow-up tersimpan' : 'Jadwal dihapus'); return rerender();
+    }
     if (k === 'rule') {
       const base = readBlock(f.querySelector('[data-base]')), levels = [...f.querySelectorAll('.lvl')].map(b => ({ name: b.querySelector('[data-f=name]').value, ...readBlock(b) })).filter(l => l.name.trim() !== '');
       await api('/api/reward/aturan', { method: 'PUT', body: { ...base, dasar: d.dasar, levels } }); toast('Aturan reward tersimpan'); return rerender();

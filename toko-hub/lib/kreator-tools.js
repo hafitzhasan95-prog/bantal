@@ -96,6 +96,17 @@ export function waNumber(raw) {
 }
 export const waLink = (contact, text) => { const n = waNumber(contact); return n ? `https://wa.me/${n}?text=${encodeURIComponent(text)}` : null; };
 
+// ---------- Pesan tugas harian (draf WhatsApp; pengguna bebas mengubah sebelum mengirim) ----------
+// jenis: calon (belum pernah dihubungi) | dihubungi (belum membalas / belum diputuskan) | sampel (sampel belum diposting) | follow (jadwal follow-up manual)
+export function pesanTugas({ jenis, nama, toko, produk, hari, komisi, catatan }) {
+  const sapa = `Halo kak ${nama || ''}`.trim(), dari = toko ? `dari ${toko}` : '';
+  const kom = komisi != null && komisi !== '' ? `, dengan komisi ${komisi}%` : '';
+  if (jenis === 'sampel') return `${sapa}, ${dari ? 'kami ' + dari + ' ' : ''}mau menanyakan sampel${produk ? ' ' + produk : ''} yang sudah kami kirim${hari ? ` ${hari} hari lalu` : ''}. Sudah sampai belum ya kak? Kalau sudah, kami tunggu videonya ya 🙌 Kalau ada kendala atau butuh brief konten, kabari kami.`.replace(/\s+/g, ' ');
+  if (jenis === 'dihubungi') return `${sapa}, kami ${dari ? dari + ' ' : ''}ingin menanyakan kembali tawaran kerja sama affiliate TikTok Shop${kom}. Apakah kakak masih berminat? Kalau iya, kami siap kirim sampelnya 😊`.replace(/\s+/g, ' ');
+  if (jenis === 'follow') return `${sapa}, ${dari ? 'kami ' + dari + ' ' : ''}ingin menindaklanjuti kerja sama kita${catatan ? ` (${String(catatan).trim()})` : ''}. Bagaimana kabarnya kak, ada yang bisa kami bantu? 🙏`.replace(/\s+/g, ' ');
+  return `${sapa} 👋 Kami ${dari ? dari + ' ' : ''}suka konten kakak dan ingin mengajak kakak jadi affiliate TikTok Shop kami${kom}. ${produk ? `Produk yang cocok: ${produk}. ` : ''}Kalau berminat, kami kirim sampel dulu ya kak. Boleh minta alamat lengkapnya? 🙏`.replace(/\s+/g, ' ');
+}
+
 // ---------- Reward bulanan ----------
 // Aturan: tingkat (tiers) berdasarkan omzet bulan itu: bonus tetap + persen dari omzet, ditambah bonus per video yang menghasilkan pesanan; syarat minimal video; batas maksimal per kreator.
 export function cleanRule(r) {
