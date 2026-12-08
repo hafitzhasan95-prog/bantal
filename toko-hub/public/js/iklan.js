@@ -251,7 +251,7 @@ export async function pageIklan() {
 }
 // Dipanggil router setelah halaman tampil: mengisi tabel video (data diambil terpisah supaya halaman utama tidak berat).
 // Di layar sempit tabel berubah jadi kartu; label kolom diambil dari judul kolom (CSS memakai atribut data-l)
-const labelCells = () => document.querySelectorAll('table.at').forEach(t => {
+export const labelCells = () => document.querySelectorAll('table.at').forEach(t => {
   const L = [...t.querySelectorAll('thead th')].map(h => h.textContent.replace(/ [↓↑]$/, '').trim());
   t.querySelectorAll('tbody tr').forEach(r => [...r.children].forEach((c, i) => { if (i && L[i] && !c.dataset.l) c.dataset.l = L[i]; }));
 });

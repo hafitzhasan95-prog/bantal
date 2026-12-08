@@ -5,6 +5,7 @@ import { db, getSetting, setSetting } from './db.js';
 import { shopIds, inList, SELL } from './analytics.js';
 import { economics, feeRates } from './pesanan.js';
 import { today, addDays, daysBetween } from './dates.js';
+import { iklanPerAkun } from './iklan.js';
 import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward, rekomendasi, statVideo } from './kreator-tools.js';
 
 const R = v => (v == null || !Number.isFinite(v) ? null : Math.round(v));
@@ -257,4 +258,37 @@ export async function pesananKampanye(c, f, { money = true } = {}) {
   if (!cids.length || from > to) return [];
   const names = new Map((await db.all('SELECT id, name, handle FROM creators WHERE id = ANY(?::int[])', [cids])).map(x => [x.id, x]));
   return (await ordersWithEcon(L, from, to, { creatorIds: cids })).sort((a, b) => (a.o.day < b.o.day ? -1 : 1)).map(({ o, e }) => ({ order_no: o.order_no, day: o.day, kreator: names.get(o.creator_id)?.name, handle: names.get(o.creator_id)?.handle, content_id: o.content_id, omzet: R(e.revenue), komisi: R(o.commission || 0), untung: money && e.untung != null ? R(e.untung) : null }));
+}
+
+// ---------- Iklan video per kreator ----------
+// Menggabungkan data iklan per video (file TikTok Ads, satu periode) dengan database kreator: akun pada file dicocokkan lewat handle.
+// Dua angka sengaja TIDAK dijumlahkan: omzet iklan (atribusi TikTok Ads) dan omzet afiliasi (pesanan berkode kreator) bisa merujuk pesanan yang sama.
+// Hanya untuk peran dengan izin keuangan (biaya iklan, ROAS, komisi).
+export async function kreatorIklan(f) {
+  const ia = await iklanPerAkun(f); if (!ia.ada) return { ada: false };
+  const ids = await shopIds(f), L = inList(ids), P = ia.periode;
+  const creators = await db.all('SELECT id, name, handle, status, kind, source FROM creators WHERE handle IS NOT NULL'), byH = new Map(creators.map(c => [lower(c.handle), c]));
+  const dataStart = (await db.get(`SELECT MIN(day) AS d FROM orders WHERE shop_id IN ${L}`))?.d || null;
+  const cids = ia.akun.map(a => byH.get(lower(a.akun))?.id).filter(Boolean);
+  const win = !!(P && P.dari && P.sampai && P.dari <= P.sampai);   // tanpa periode yang jelas, komisi/omzet afiliasi tidak ditampilkan (bukan 0 yang menyesatkan)
+  const rows = win && cids.length ? await ordersWithEcon(L, P.dari, P.sampai, { creatorIds: cids }) : [], by = new Map();
+  for (const r of rows) (by.get(r.o.creator_id) || by.set(r.o.creator_id, []).get(r.o.creator_id)).push(r);
+  const lengkap = !!(P && P.dari && dataStart && dataStart <= P.dari);   // pesanan afiliasi tersimpan sejak awal periode file?
+  const out = ia.akun.map(a => {
+    const c = byH.get(lower(a.akun)), rs = c && win ? by.get(c.id) || [] : null, e = rs ? sumEc(rs) : null;
+    return { ...a, creator_id: c?.id || null, kreator: c?.name || null, status: c?.status || null, kind: c?.kind || null,
+      omzetAfiliasi: e ? R(e.omzet) : null, pesananAfiliasi: e ? e.pesanan : null, komisi: e ? R(e.komisi) : null,
+      biayaKreator: e ? R(e.komisi + a.biaya) : null };   // komisi + biaya iklan yang dikeluarkan untuk akun ini
+  });
+  const daftar = {
+    boost: out.filter(x => x.label === 'boost').sort((a, b) => b.omzet - a.omzet).slice(0, 8),
+    tinjau: out.filter(x => x.label === 'rugi' || x.label === 'boros' || (x.label === 'bawah' && ia.ringkas.biaya > 0 && x.biaya / ia.ringkas.biaya >= 0.01)).sort((a, b) => b.biaya - a.biaya).slice(0, 8),
+  };
+  const sum = (arr, k) => arr.reduce((t, x) => t + (x[k] || 0), 0);
+  return { ada: true, periode: P, awalPesanan: dataStart, afiliasiLengkap: lengkap, batas: ia.batas, akun: out, daftar,
+    ringkas: { ...ia.ringkas, terdaftar: out.filter(x => x.creator_id).length, belumTerdaftar: out.filter(x => !x.creator_id).length, boost: out.filter(x => x.label === 'boost').length, tinjau: out.filter(x => x.label === 'rugi' || x.label === 'boros').length,
+      biayaTerdaftar: R(sum(out.filter(x => x.creator_id), 'biaya')), omzetTerdaftar: R(sum(out.filter(x => x.creator_id), 'omzet')) },
+    catatan: ['Omzet iklan = angka atribusi TikTok Ads untuk video yang diiklankan; omzet afiliasi = pesanan berkode kreator di database. Keduanya bisa memuat pesanan yang sama, jadi jangan dijumlahkan.',
+      ...(P && P.dari ? [`Periode data iklan video: ${P.dari} s/d ${P.sampai} (dari nama file).`] : ['Periode data iklan video tidak diketahui (nama file tidak memuat tanggal), jadi komisi/omzet afiliasi tidak ditampilkan.']),
+      ...(P && P.dari && !lengkap ? [`Pesanan afiliasi di database baru tersimpan sejak ${dataStart}, lebih lambat dari awal periode iklan: omzet/komisi afiliasi di bawah hanya sebagian dari periode itu.`] : [])] };
 }

@@ -257,7 +257,7 @@ async function muatMateri(L, mg) {
     const p = PM.get(v._k), [label, alasan] = nilaiVideo(v, p.roas, p.roasImpas);
     return { id: v.id, pid: v.pid, produk: v.produk, judul: v.judul, akun: v.akun, jenis: v.jenis, posted: v.posted, auto: v.auto, biaya: R(v.spend), omzet: R(v.revenue), pesanan: v.orders, klik: v.clicks, tayang: v.impressions,
       roas: v.spend > 0 ? v.revenue / v.spend : null, ctr: v.impressions > 0 ? v.clicks / v.impressions : null, cvr: v.clicks > 0 ? v.orders / v.clicks : null, cpc: v.clicks > 0 && v.spend > 0 ? v.spend / v.clicks : null,
-      biayaPerPesanan: v.orders > 0 ? v.spend / v.orders : null, hook2: v.view2, hook6: v.view6, porsiBiaya: totSpend > 0 ? v.spend / totSpend : 0, label, alasan };
+      biayaPerPesanan: v.orders > 0 ? v.spend / v.orders : null, hook2: v.view2, hook6: v.view6, porsiBiaya: totSpend > 0 ? v.spend / totSpend : 0, label, alasan, impas: p.roasImpas, margin: p.margin };
   });
   // ringkasan per label
   const segmen = {}; for (const l of ['unggul', 'rata-rata', 'bawah', 'rugi', 'boros', 'data-sedikit']) segmen[l] = { n: 0, biaya: 0, omzet: 0, pesanan: 0 };
@@ -371,4 +371,37 @@ export async function daftarVideo(f, q = {}) {
   rows = [...rows].sort((a, b) => { const x = a[key], y = b[key]; if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return (x < y ? -1 : x > y ? 1 : 0) * dir || b.biaya - a.biaya; });
   const limit = Math.min(200, Math.max(1, Math.round(Number(q.limit)) || 25)), offset = Math.max(0, Math.round(Number(q.offset)) || 0);
   return { total: rows.length, jumlah: m.rows.length, rows: q.all ? rows : rows.slice(offset, offset + limit), batas: m.batas };
+}
+
+// ---------- Per akun / kreator (dipakai halaman Kreator) ----------
+// Penilaian akun memakai ambang yang sama dengan video: titik impas dihitung dari etalase video-videonya (berbobot biaya), pembanding = ROAS rata-rata seluruh file.
+function nilaiAkun(a, avg) {
+  if (a.biaya < MIN_BIAYA && a.klik < MIN_KLIK) return ['data-sedikit', `biaya < Rp ${num0(MIN_BIAYA)} dan klik < ${MIN_KLIK}: belum dinilai`];
+  if (a.pesanan === 0) return ['boros', `Rp ${num0(a.biaya)} biaya iklan, ${num0(a.klik)} klik, tanpa pesanan`];
+  if (a.impas && a.roas < a.impas) return ['rugi', `ROAS ${dec(a.roas)}x di bawah titik impas ${dec(a.impas)}x`];
+  if (a.pesanan < MIN_PESANAN_VONIS) return ['data-sedikit', `${a.pesanan} pesanan: belum cukup untuk dinilai (minimal ${MIN_PESANAN_VONIS})`];
+  if (avg && a.roas >= avg * 1.25 && (!a.impas || a.roas >= a.impas * 1.5)) return ['boost', `ROAS ${dec(a.roas)}x, ≥ 1,25× rata-rata file (${dec(avg)}x)${a.impas ? ` dan ≥ 1,5× titik impas (${dec(a.impas)}x)` : ''}`];
+  if (avg && a.roas <= avg * 0.75) return ['bawah', `ROAS ${dec(a.roas)}x, ≤ 0,75× rata-rata file (${dec(avg)}x)`];
+  return ['rata-rata', ''];
+}
+export async function iklanPerAkun(f) {
+  const ids = await shopIds(f), L = inList(ids), mg = await marginToko(L, today()), m = await muatMateri(L, mg);
+  if (!m) return { ada: false, akun: [] };
+  const mv = await db.get(`SELECT day_from, day_to FROM ad_imports WHERE kind='video' AND shop_id IN ${L} ORDER BY id DESC LIMIT 1`);
+  const A = new Map();
+  for (const r of m.rows) {
+    const k = String(r.akun || '(tanpa akun)').toLowerCase().replace(/^@/, ''), a = A.get(k) || A.set(k, { akun: r.akun || '(tanpa akun)', jenis: new Map(), video: 0, biaya: 0, omzet: 0, pesanan: 0, klik: 0, tayang: 0, impasB: 0, impasD: 0, laba: 0, labaN: 0, label: {}, produk: new Map(), top: null }).get(k);
+    a.video++; a.biaya += r.biaya; a.omzet += r.omzet; a.pesanan += r.pesanan; a.klik += r.klik; a.tayang += r.tayang; a.jenis.set(r.jenis || '', (a.jenis.get(r.jenis || '') || 0) + r.biaya);
+    if (r.impas) { a.impasB += r.biaya * r.impas; a.impasD += r.biaya; }
+    if (r.margin != null) { a.laba += r.omzet * r.margin - r.biaya; a.labaN++; }
+    a.label[r.label] = (a.label[r.label] || 0) + 1; a.produk.set(r.produk || '', (a.produk.get(r.produk || '') || 0) + r.biaya);
+    if (!a.top || r.omzet > a.top.omzet) a.top = { judul: r.judul, omzet: r.omzet, roas: r.roas, pesanan: r.pesanan };
+  }
+  const avg = m.ringkas.roas, akun = [...A.values()].map(a => {
+    const roas = a.biaya > 0 ? a.omzet / a.biaya : null, impas = a.impasD > 0 ? a.impasB / a.impasD : null, x = { ...a, roas, impas };
+    const [label, alasan] = nilaiAkun(x, avg), top = (e) => [...e.entries()].sort((p, q) => q[1] - p[1])[0]?.[0] || '';
+    return { akun: a.akun, jenis: top(a.jenis), video: a.video, biaya: R(a.biaya), omzet: R(a.omzet), pesanan: a.pesanan, klik: a.klik, tayang: a.tayang, roas, impas, labaEst: a.labaN === a.video ? R(a.laba) : null,
+      biayaPerPesanan: a.pesanan > 0 ? a.biaya / a.pesanan : null, label, alasan, videoUnggul: a.label.unggul || 0, videoRugi: (a.label.rugi || 0) + (a.label.boros || 0), produk: top(a.produk), top: a.top };
+  }).sort((x, y) => y.biaya - x.biaya);
+  return { ada: true, periode: mv && mv.day_from && mv.day_to ? { dari: mv.day_from, sampai: mv.day_to } : null, akun, ringkas: { akun: akun.length, biaya: m.ringkas.biaya, omzet: m.ringkas.omzet, pesanan: m.ringkas.pesanan, roas: avg }, batas: m.batas };
 }

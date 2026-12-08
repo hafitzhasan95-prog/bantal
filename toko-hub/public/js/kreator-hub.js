@@ -1,9 +1,10 @@
 // Kreator: tab Laporan, Video, Kampanye, Reward, dan Alat (keterlibatan, cek tarif, posting dari tautan, broadcast, SPK).
 // Semua angka dihitung server (lib/kreator.js, lib/kreator-tools.js); halaman ini hanya menampilkan dan mengirim isian.
 import { $, esc, ic, api, S, can, rp, rpS, num, dec, pctS, tgl, qs, kpi, badge, empty, openModal, closeModal, toast, fail } from './core.js';
+import { labelCells } from './iklan.js';
 
 const addD = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-const H = { lap: 'bulan-ini', lapSet: false, alat: 'er', month: '', camps: [], creators: [], tpl: null, bc: null };
+const H = { ik: { q: '', reg: 'all', lab: 'all', n: 40 }, ikData: null, lap: 'bulan-ini', lapSet: false, alat: 'er', month: '', camps: [], creators: [], tpl: null, bc: null };
 const LAP = [['minggu-ini', 'Minggu ini'], ['minggu-lalu', 'Minggu lalu'], ['bulan-ini', 'Bulan ini'], ['bulan-lalu', 'Bulan lalu']];
 const lapQuery = () => { const t = S.me.today; const [k, w] = H.lap.split('-'); const a = w === 'lalu' ? (k === 'minggu' ? addD(t, -7) : addD(t.slice(0, 7) + '-01', -1)) : t; return `type=${k}&anchor=${a}&platform=${S.f.platform}&shop=${S.f.shop || 0}`; };
 const LV = { ok: ['Aman', 'ok'], info: ['Info', 'info'], warn: ['Perhatian', 'warn'] };
@@ -27,7 +28,7 @@ const campOpts = blank => [...(blank ? [['', blank]] : []), ...H.camps.map(c => 
 
 export async function hubTab(tab, el) {
   el.innerHTML = '<div class="loading"><span class="spin"></span>Memuat data...</div>';
-  try { await loadLists(); await ({ laporan: tabLaporan, video: tabVideo, kampanye: tabKampanye, reward: tabReward, alat: tabAlat }[tab] || tabLaporan)(el); } catch (e) { el.innerHTML = empty(esc(e.message)); fail(e); }
+  try { await loadLists(); await ({ laporan: tabLaporan, video: tabVideo, iklan: tabIklan, kampanye: tabKampanye, reward: tabReward, alat: tabAlat }[tab] || tabLaporan)(el); } catch (e) { el.innerHTML = empty(esc(e.message)); fail(e); }
 }
 const rerender = () => { const el = $('#kBody'); if (el) hubTab(H.tab, el); };
 
@@ -79,6 +80,47 @@ async function tabVideo(el) {
     <td class="n">${num(v.pesanan)}</td><td class="n">${rp(v.omzet)}</td><td class="n adv">${rp(v.komisi)}</td>${m ? `<td class="n">${v.untung == null ? dash : rp(v.untung)}</td>` : ''}</tr>`).join('');
   el.innerHTML = `<p class="mut small" style="margin:0 0 10px">${esc(r.catatan)}</p><div class="tw"><table class="ptbl"><thead><tr><th>Video</th><th class="n">Tayangan</th><th class="n">CTR</th><th class="n">ER</th><th class="n">Pesanan</th><th class="n">Omzet</th><th class="n adv">Komisi</th>${m ? '<th class="n">Untung</th>' : ''}</tr></thead><tbody>${rows || `<tr><td colspan="8">${empty('Belum ada data video. Data muncul setelah sinkron TikTok berikutnya.')}</td></tr>`}</tbody></table></div>
   <p class="mut small" style="margin:10px 0 0">Menampilkan ${num(Math.min(150, r.total))} dari ${num(r.total)} video, diurutkan dari omzet terbesar. ER = (suka + komentar + bagikan) ÷ tayangan; keterangan "di atas/bawah rata-rata toko" membandingkan dengan video lain di tokomu, bukan patokan luar.</p>`;
+}
+
+// ===================== Iklan video per kreator =====================
+const IKL = { boost: ['Layak ditambah', 'ok'], 'rata-rata': ['Rata-rata', ''], bawah: ['Di bawah rata-rata', 'warn'], rugi: ['Rugi', 'bad'], boros: ['Boros', 'bad'], 'data-sedikit': ['Data sedikit', ''] };
+const mxx = v => (v == null ? dash : dec(v, 1) + 'x');
+const akunLi = x => `<li><b class="clip">@${esc(x.akun)}</b><span class="sub">${esc(x.jenis || 'tanpa keterangan')} · ${num(x.video)} video${x.kreator ? '' : ' · belum terdaftar'}</span><span class="sub vm">${rp(x.biaya)} → ${rp(x.omzet)} · ROAS <b>${mxx(x.roas)}</b> · ${num(x.pesanan)} pesanan</span><span class="sub">${esc(x.alasan)}</span></li>`;
+function ikTabel() {
+  const r = H.ikData, I = H.ik, q = I.q.trim().toLowerCase();
+  const rows = r.akun.filter(x => (I.reg === 'all' || (I.reg === 'ya' ? x.creator_id : !x.creator_id)) && (I.lab === 'all' || x.label === I.lab) && (!q || x.akun.toLowerCase().includes(q) || (x.kreator || '').toLowerCase().includes(q)));
+  const body = rows.slice(0, I.n).map(x => { const l = IKL[x.label];
+    return `<tr><td><b class="clip">@${esc(x.akun)}</b><span class="sub">${x.kreator ? esc(x.kreator) + ' · terdaftar' : 'belum terdaftar'}${x.jenis ? ' · ' + esc(x.jenis) : ''}</span></td>
+    <td class="n">${num(x.video)}</td><td class="n">${rp(x.biaya)}</td><td class="n">${rp(x.omzet)}</td><td class="n">${num(x.pesanan)}</td><td class="n"><b>${mxx(x.roas)}</b><span class="sub">impas ${mxx(x.impas)}</span></td>
+    <td class="n">${x.komisi == null ? dash : rp(x.komisi)}</td><td class="n">${x.omzetAfiliasi == null ? dash : rp(x.omzetAfiliasi)}</td>
+    <td>${badge(l[0], l[1])}${edit() && !x.creator_id ? `<button class="btn sm" style="margin-top:6px" data-h="ik-reg" data-akun="${esc(x.akun)}" data-jenis="${esc(x.jenis || '')}">Daftarkan</button>` : ''}</td></tr>`; }).join('');
+  $('#ikBody').innerHTML = body || `<tr><td colspan="9">${empty('Tidak ada akun yang cocok dengan filter.')}</td></tr>`;
+  $('#ikInfo').textContent = `Menampilkan ${num(Math.min(I.n, rows.length))} dari ${num(rows.length)} akun`; $('#ikMore').hidden = rows.length <= I.n; labelCells();
+}
+async function tabIklan(el) {
+  H.tab = 'iklan';
+  const r = H.ikData = await api('/api/kreator/iklan' + qs());
+  if (!r.ada) { el.innerHTML = empty('Belum ada data iklan per video. Impor file "Creatives video data" dari TikTok Ads di halaman Iklan, lalu kembali ke sini.'); return; }
+  const s = r.ringkas, I = H.ik;
+  const lst = (judul, ket, arr, kosong) => `<div class="card"><div class="ch"><h3>${judul}</h3></div><p class="mut small" style="margin:0 0 8px">${ket}</p><ul class="vl">${arr.map(akunLi).join('') || `<li class="mut small">${kosong}</li>`}</ul></div>`;
+  el.innerHTML = `${note(r.catatan.map(esc).join(' '))}
+  <div class="grid g4" style="margin-top:12px">
+    ${kpi('Akun beriklan', num(s.akun), `${num(s.terdaftar)} terdaftar · ${num(s.belumTerdaftar)} belum`, null, { icon: 'users' })}
+    ${kpi('Biaya iklan video', rpS(s.biaya), `ROAS rata-rata ${mxx(s.roas)}`, null, { icon: 'megaphone', full: rp(s.biaya) })}
+    ${kpi('Omzet iklan', rpS(s.omzet), `${num(s.pesanan)} pesanan`, null, { icon: 'wallet', full: rp(s.omzet) })}
+    ${kpi('Layak ditambah / ditinjau', `${num(s.boost)} / ${num(s.tinjau)}`, 'akun layak boost / akun rugi atau boros', null, { icon: 'up' })}
+  </div>
+  <div class="sech"><h2>Mana yang diboost, mana yang ditinjau</h2></div>
+  <div class="grid g2 eq">${lst('Layak ditambah iklannya', `ROAS ≥ 1,25× rata-rata file dan ≥ 1,5× titik impas, minimal ${num(r.batas.pesananVonis)} pesanan.`, r.daftar.boost, 'Belum ada akun yang memenuhi syarat.')}
+    ${lst('Perlu ditinjau', 'Tanpa pesanan, di bawah titik impas, atau jauh di bawah rata-rata dengan biaya besar.', r.daftar.tinjau, 'Tidak ada akun bermasalah.')}</div>
+  <div class="sech"><h2>Semua akun</h2></div>
+  <div class="toolbar"><div class="search">${ic('search', 16)}<input id="ikq" data-hin="ik-q" placeholder="Cari akun atau kreator" value="${esc(I.q)}"></div>
+    <select data-hchg="ik-reg"><option value="all">Semua akun</option><option value="ya" ${I.reg === 'ya' ? 'selected' : ''}>Sudah terdaftar</option><option value="tidak" ${I.reg === 'tidak' ? 'selected' : ''}>Belum terdaftar</option></select>
+    <select data-hchg="ik-lab"><option value="all">Semua penilaian</option>${Object.entries(IKL).map(([k, v]) => `<option value="${k}" ${I.lab === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div>
+  <div class="tw"><table class="at"><thead><tr><th>Akun</th><th class="n">Video</th><th class="n">Biaya iklan</th><th class="n">Omzet iklan</th><th class="n">Pesanan</th><th class="n">ROAS</th><th class="n">Komisi afiliasi</th><th class="n">Omzet afiliasi</th><th>Penilaian</th></tr></thead><tbody id="ikBody"></tbody></table></div>
+  <div class="toolbar" style="margin-top:10px"><span class="mut small grow" id="ikInfo"></span><button class="btn" id="ikMore" data-h="ik-more">Tampilkan lebih banyak</button></div>
+  <p class="mut small" style="margin:6px 0 0">Penilaian akun = gabungan video-videonya: titik impas berbobot biaya dari etalase masing-masing video. Komisi dan omzet afiliasi hanya terisi untuk akun yang sudah ada di database kreator, pada periode file video.</p>`;
+  ikTabel();
 }
 
 // ===================== Kampanye =====================
@@ -222,6 +264,8 @@ document.addEventListener('click', async e => {
     if (a === 'lap') { H.lap = t.dataset.v; return rerender(); }
     if (a === 'alat') { H.alat = t.dataset.v; return rerender(); }
     if (a === 'print') return doPrint('print-page');
+    if (a === 'ik-more') { H.ik.n += 40; return ikTabel(); }
+    if (a === 'ik-reg') { await api('/api/creators', { method: 'POST', body: { name: t.dataset.akun, handle: '@' + t.dataset.akun, status: 'sudah_posting', kind: /afiliasi/i.test(t.dataset.jenis) ? 'afiliasi' : undefined } }); toast('Akun didaftarkan sebagai kreator'); refreshLists(); return rerender(); }
     if (a === 'print-spk') return doPrint('print-spk');
     if (a === 'camp-new') return campForm();
     if (a === 'camp-open') return campOpen(t.dataset.id);
@@ -241,6 +285,8 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', async e => {
   const t = e.target; if (!t.dataset?.hchg && t.id !== 'rwMonth') return;
   try {
+    if (t.dataset.hchg === 'ik-reg') { H.ik.reg = t.value; H.ik.n = 40; return ikTabel(); }
+    if (t.dataset.hchg === 'ik-lab') { H.ik.lab = t.value; H.ik.n = 40; return ikTabel(); }
     if (t.id === 'rwMonth') { H.month = t.value; return rerender(); }
     if (t.dataset.hchg === 'stage') { await api(`/api/kampanye/${t.dataset.camp}/kreator`, { method: 'POST', body: { creator_id: t.dataset.cr, stage: t.value, fee: t.dataset.fee, target_videos: t.dataset.tv } }); toast('Tahap diperbarui'); return; }
     if (t.dataset.hchg === 'tpl') { const x = H.tpl.templates.find(z => String(z.id) === t.value); $('#tplName').value = x ? x.name : ''; $('#tplBody').value = x ? x.body : ''; }
@@ -277,3 +323,4 @@ document.addEventListener('submit', async e => {
     if (k === 'spk') { if (d.pihak1) await api('/api/spk/pihak1', { method: 'PUT', body: { name: d.pihak1 } }); const p = new URLSearchParams({ creator: d.creator, ...(d.campaign ? { campaign: d.campaign } : {}), ...Object.fromEntries(['tarif', 'komisi', 'video', 'bayar', 'mulai', 'selesai'].filter(x => d[x]).map(x => [x, d[x]])) }); return spkDoc(await api('/api/spk?' + p)); }
   } catch (er) { fail(er); }
 });
+document.addEventListener('input', e => { const t = e.target; if (t.dataset?.hin === 'ik-q' && H.ikData && $('#ikBody')) { H.ik.q = t.value; H.ik.n = 40; ikTabel(); } });

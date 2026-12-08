@@ -5,7 +5,7 @@ import { can, audit } from './auth.js';
 import { num, dateStr, parseCsv } from './csv.js';
 import { today } from './dates.js';
 import { getSetting, setSetting } from './db.js';
-import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, laporanKreator, pipelineKreator, cekTarif, monthRange } from './kreator.js';
+import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, laporanKreator, pipelineKreator, cekTarif, monthRange, kreatorIklan } from './kreator.js';
 import { engagement, parsePostUrl, hostTikTokOk, renderTemplate, waLink, waNumber, buatSpk, toCsv, VARIABEL } from './kreator-tools.js';
 
 const nz = v => (v === '' || v === undefined || v === null ? null : v);
@@ -51,6 +51,7 @@ export async function kreatorRoutes(c) {
   if (p === '/api/kreator/laporan' && m === 'GET') return send(res, 200, await laporanKreator(f, q.type === 'bulan' ? 'bulan' : 'minggu', q.anchor, { money })), true;
   if (p === '/api/kreator/performa' && m === 'GET') { const [a, b] = rangeQ(); return send(res, 200, { dari: a, sampai: b, rows: await performaKreator(f, a, b, { money }) }), true; }
   if (p === '/api/kreator/video' && m === 'GET') { const [a, b] = rangeQ(); return send(res, 200, await laporanVideo(f, a, b, { money })), true; }
+  if (p === '/api/kreator/iklan' && m === 'GET') return money ? send(res, 200, await kreatorIklan(f)) : send(res, 403, { error: 'Data iklan hanya untuk peran dengan izin keuangan.' }), true;
   if (p === '/api/kreator/pipeline' && m === 'GET') return send(res, 200, await pipelineKreator()), true;
 
   // ---- Impor profil kreator dari CSV (akun, pengikut, jenis, bidang, kontak, tarif): memperbarui yang sudah ada dan menambah yang baru
