@@ -189,7 +189,7 @@ const keyName = s => String(s ?? '').split(' · ')[0].toLowerCase().replace(/[^a
 async function marginToko(L, to) {
   const from = addDays(to, -29);
   const [orders, items, hppRows, rates] = await Promise.all([
-    db.all(`SELECT id, shop_id, day, status, pstatus, gross, settled, fee_total, fee_json, commission, COALESCE(is_sample,0) AS is_sample FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, [from, to]),
+    db.all(`SELECT id, shop_id, day, status, pstatus, gross, settled, fee_total, fee_json, commission, commission_ads, COALESCE(is_sample,0) AS is_sample FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, [from, to]),
     db.all(`SELECT i.order_id, i.sku, i.qty, i.name, i.price FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ?`, [from, to]),
     db.all(`SELECT shop_id, sku, hpp FROM products WHERE shop_id IN ${L}`), feeRates(L, to)]);
   const hpp = new Map(hppRows.filter(h => h.hpp != null).map(h => [h.shop_id + '|' + h.sku, h.hpp])), by = new Map(), produk = new Map();

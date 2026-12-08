@@ -110,7 +110,7 @@ export async function analyzeTables(...tables) { try { await db.run('ANALYZE ' +
 export const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
 
 // ---------- Skema ----------
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 // ---- Aturan modal (HPP) per produk & variasi ----
 // Satu aturan = "judul produk mengandung X" + "variasi mengandung Y" (huruf besar/kecil, spasi, dan tanda baca diabaikan) -> modal. Aturan yang paling spesifik (teks terpanjang) menang;
 // modal yang diisi manual (hpp_src='manual') tidak pernah ditimpa. Produk bernama "Judul · Variasi" (format sinkron TikTok).
@@ -310,6 +310,9 @@ CREATE TABLE IF NOT EXISTS ad_creatives(
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS content_id TEXT;      -- id konten (video/live) yang mendatangkan pesanan afiliasi, dari TikTok
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS content_type TEXT;    -- VIDEO | LIVE | PRODUCT_CARD ...
 CREATE INDEX IF NOT EXISTS ix_orders_content ON orders(shop_id, content_id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS commission_ads DOUBLE PRECISION DEFAULT 0;   -- komisi iklan toko (shop ads commission) dari pesanan afiliasi TikTok; terpisah dari commission, ikut dipotong saat pencairan
+-- Sekali jalan (hanya saat versi skema naik): komisi iklan toko belum tersimpan untuk pesanan lama, jadi sinkron afiliasi berikutnya menarik riwayat penuh lagi.
+DELETE FROM settings WHERE k LIKE 'aff_done_%';
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS kind TEXT;          -- kol | afiliasi | ugc (kosong = belum dikelompokkan)
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS rate_card DOUBLE PRECISION;   -- tarif per video (Rp), diisi manual
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS profile_url TEXT;

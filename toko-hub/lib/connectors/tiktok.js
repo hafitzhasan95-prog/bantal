@@ -246,16 +246,18 @@ export async function fetchAffiliateOrders(t, shop, { cutoff, maxPages = 400, bu
     for (const o of list) {
       if (Number(o.create_time) < cutoff) continue;   // di luar jendela (bila filter tanggal diabaikan/ditolak API)
       if (onRaw) onRaw(o);
-      const per = new Map(), cont = new Map();
+      const per = new Map(), ads = new Map(), cont = new Map();
       for (const s of o.skus || []) {
         const u = String(s.creator_username || '').trim().replace(/^@/, ''); if (!u) continue;
         const actual = money(s.actual_paid_commission), est = money(s.estimated_paid_commission);
         per.set(u, (per.get(u) || 0) + (actual > 0 ? actual : est));   // komisi sebenarnya bila sudah dibayar, kalau belum perkiraannya
+        const aAct = money(s.actual_paid_shop_ads_commission), aEst = money(s.estimated_paid_shop_ads_commission);
+        ads.set(u, (ads.get(u) || 0) + (aAct > 0 ? aAct : aEst));   // komisi iklan toko: terpisah dari komisi biasa, ikut dipotong saat pencairan (terbukti dari laporan pencairan di toko nyata)
         if (s.content_id && !cont.has(u)) cont.set(u, { id: String(s.content_id), type: s.content_type ? String(s.content_type) : null });   // konten (video/live) yang mendatangkan pesanan
       }
       if (!per.size) continue;
       const [creator, commission] = [...per.entries()].sort((a, b) => b[1] - a[1])[0];   // satu pesanan = satu kreator (yang komisinya terbesar)
-      rows.push({ order_no: String(o.id), creator, commission, content_id: cont.get(creator)?.id || null, content_type: cont.get(creator)?.type || null });
+      rows.push({ order_no: String(o.id), creator, commission, commission_ads: ads.get(creator) || 0, content_id: cont.get(creator)?.id || null, content_type: cont.get(creator)?.type || null });
     }
     token = d.next_page_token || '';
     if (!token) break;

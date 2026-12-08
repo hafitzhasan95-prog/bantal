@@ -203,6 +203,7 @@ export async function runKreatorAkurasi(spec = {}) {
   const cutoff = Math.floor(Date.parse(from + 'T00:00:00+07:00') / 1000);
   const dist = {}, sums = {}, shape = { pesanan: null, sku: null }, bump = (m, k, v) => { (m[k] || (m[k] = {}))[v] = ((m[k] || {})[v] || 0) + 1; };
   let nRaw = 0, nSku = 0, ordersMultiCreator = 0, skuNoCreator = 0;
+  const rawBy = new Map();   // id pesanan -> jumlah mentah dari API (tidak pernah dikembalikan apa adanya)
   const onRaw = o => {
     nRaw++; if (!shape.pesanan) shape.pesanan = sample(o);
     for (const [k, v] of Object.entries(o)) if (typeof v === 'string' && /status|type|currency|reason/i.test(k) && !PII_KEY.test(k) && v.length <= 40) bump(dist, 'pesanan.' + k, v);
@@ -217,11 +218,15 @@ export async function runKreatorAkurasi(spec = {}) {
       }
     }
     if (users.size > 1) ordersMultiCreator++;
+    const A = k => (o.skus || []).reduce((t, s) => t + N(s[k] && s[k].amount), 0);
+    rawBy.set(String(o.id), { ac: A('actual_paid_commission'), ec: A('estimated_paid_commission'), aa: A('actual_paid_shop_ads_commission'), ea: A('estimated_paid_shop_ads_commission'),
+      harga: A('price'), hargaQty: (o.skus || []).reduce((t, s) => t + N(s.price && s.price.amount) * (N(s.quantity) || 1), 0), settle: (o.skus || []).map(s => s.settlement_status).join('|') });
   };
   const r = await fetchAffiliateOrders(t, shop, { cutoff, onRaw });
   const tt = new Map(r.rows.map(x => [x.order_no, x]));
-  const dbAll = await db.all('SELECT o.order_no, o.creator_id, o.commission, o.pstatus, COALESCE(o.is_sample,0) AS is_sample, o.day, c.handle, c.name FROM orders o LEFT JOIN creators c ON c.id=o.creator_id WHERE o.shop_id=? AND o.order_no = ANY(?::text[])', [shop.id, [...tt.keys()]]);
+  const dbAll = await db.all('SELECT o.order_no, o.shop_id, o.creator_id, o.commission, o.pstatus, o.status, COALESCE(o.is_sample,0) AS is_sample, o.day, c.handle, c.name FROM orders o LEFT JOIN creators c ON c.id=o.creator_id WHERE o.shop_id=? AND o.order_no = ANY(?::text[])', [shop.id, [...tt.keys()]]);
   const dbBy = new Map(dbAll.map(x => [x.order_no, x]));
+  const dbFin = await db.all('SELECT order_no, commission, commission_ads, gross, fee_total, fee_json, pstatus FROM orders WHERE shop_id=? AND creator_id IS NOT NULL AND order_no = ANY(?::text[])', [shop.id, [...tt.keys()]]);
   const dbLinked = await db.all('SELECT o.order_no, o.creator_id, o.commission, o.pstatus, o.status, COALESCE(o.is_sample,0) AS is_sample, o.day FROM orders o WHERE o.shop_id=? AND o.creator_id IS NOT NULL AND o.day BETWEEN ? AND ?', [shop.id, from, to]);
   const cnt = (arr, f) => { const m = {}; for (const x of arr) { const k = f(x); m[k] = (m[k] || 0) + 1; } return m; };
   let notInDb = 0, inDbNotLinked = 0, creatorDiff = 0, commDiff = 0, commDiffAbs = 0, commSame = 0, dayOutside = 0; const exDiff = [];
@@ -234,19 +239,51 @@ export async function runKreatorAkurasi(spec = {}) {
     if (d.day < from) dayOutside++;
   }
   const dbLinkedNotInTT = dbLinked.filter(x => !tt.has(x.order_no));
+  const contohTanpaTikTok = dbLinkedNotInTT.slice(0, 6).map(x => ({ pstatus: x.pstatus || null, day: x.day, komisi: N(x.commission), adaDiTikTokTanpaKreator: rawBy.has(x.order_no) }));
+  const contohBelumTersambung = [...tt.keys()].map(no => ({ no, d: dbBy.get(no) })).filter(x => x.d && x.d.creator_id == null).slice(0, 6).map(x => ({ pstatus: x.d.pstatus || null, day: x.d.day, komisiTikTok: N(tt.get(x.no).commission) }));
   const sum = (arr, k) => arr.reduce((a, x) => a + N(x[k]), 0), ttComm = sum(r.rows, 'commission');
   // yang ditampilkan halaman Kreator (definisi penjualan: bukan sampel, bukan batal, bukan belum dibayar)
   const ids = await shopIds({ platform: 'all', shop: shop.id }), L = inList(ids), app = await ordersWithEcon(L, from, to);
   const appBy = new Map(); for (const x of app) { const k = x.o.creator_id; const a = appBy.get(k) || { n: 0, komisi: 0 }; a.n++; a.komisi += N(x.o.commission); appBy.set(k, a); }
-  const ttByC = new Map(); for (const x of r.rows) { const a = ttByC.get(bare(x.creator)) || { n: 0, komisi: 0 }; a.n++; a.komisi += N(x.commission); ttByC.set(bare(x.creator), a); }
+  const isSale = d => d && !d.is_sample && !['CANCELLED', 'UNPAID'].includes(d.pstatus || (d.status === 'batal' ? 'CANCELLED' : 'X'));   // sama dengan SELL() di analytics.js: tanpa status asli, pakai status lama
+  const ttByC = new Map(); for (const x of r.rows.filter(y => isSale(dbBy.get(y.order_no)) && dbBy.get(y.order_no).creator_id != null)) { const a = ttByC.get(bare(x.creator)) || { n: 0, komisi: 0 }; a.n++; a.komisi += N(x.commission); ttByC.set(bare(x.creator), a); }
   const creators = await db.all('SELECT id, handle, name FROM creators'), keyOf = new Map(); for (const c of creators) { if (c.handle) keyOf.set(bare(c.handle), c.id); keyOf.set(bare(c.name), c.id); }
   const perC = [...ttByC.entries()].map(([u, a]) => { const id = keyOf.get(u), p = id != null ? appBy.get(id) : null; return { tiktokPesanan: a.n, tiktokKomisi: Math.round(a.komisi), appPesanan: p ? p.n : 0, appKomisi: p ? Math.round(p.komisi) : 0, tanpaKreatorDiDb: id == null }; });
   const selisih = perC.map(x => ({ ...x, d: x.tiktokKomisi - x.appKomisi })).filter(x => x.d !== 0 || x.tiktokPesanan !== x.appPesanan).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
   const rv = x => Math.round(x);
+  // pesanan penjualan (menurut database) yang ada di TikTok tetapi TIDAK masuk hitungan halaman Kreator: mengapa?
+  const appSet = new Set(app.map(x => x.o.order_no)), hilangDiHalaman = [];
+  for (const x of r.rows) { const d = dbBy.get(x.order_no); if (isSale(d) && d.creator_id != null && !appSet.has(x.order_no)) hilangDiHalaman.push({ day: d.day, pstatus: d.pstatus || null, statusLama: d.status || null, komisi: N(x.commission) }); }
+  // Komisi iklan toko (shop_ads_commission) terpisah dari komisi biasa atau sudah termasuk? Dibandingkan dengan laporan pencairan (komisi_afiliasi = afiliasi + mitra + iklan) pada pesanan yang sudah cair.
+  const IK = { cocok: 0, beda: 0, selisihAbs: 0, dbTotal: 0, apiTotal: 0 };
+  const EA = { nKomisi: 0, estKomisi: 0, aktKomisi: 0, nIklan: 0, estIklan: 0, aktIklan: 0, nKomisiLebihBesar: 0, nKomisiLebihKecil: 0 };
+  const F = { n: 0, stmt: 0, ac: 0, aa: 0, ec: 0, ea: 0, nBelum: 0, ecBelum: 0, eaBelum: 0, sama_ac: 0, sama_acAa: 0, lain: 0 }, G = { n: 0, gross: 0, harga: 0, hargaQty: 0, samaHarga: 0, samaHargaQty: 0, grossLebihKecil: 0, grossLebihBesar: 0 };
+  for (const d of dbFin) {
+    const w = rawBy.get(d.order_no); if (!w) continue;
+    const cancelled = (d.pstatus || '') === 'CANCELLED' || (d.pstatus || '') === 'UNPAID';
+    if (!cancelled) {
+      G.n++; G.gross += N(d.gross); G.harga += w.harga; G.hargaQty += w.hargaQty;
+      if (Math.abs(N(d.gross) - w.harga) < 1) G.samaHarga++; if (Math.abs(N(d.gross) - w.hargaQty) < 1) G.samaHargaQty++;
+      if (N(d.gross) < w.hargaQty - 1) G.grossLebihKecil++; else if (N(d.gross) > w.hargaQty + 1) G.grossLebihBesar++;
+    }
+    { const apiAds = w.aa > 0 ? w.aa : w.ea; IK.dbTotal += N(d.commission_ads); IK.apiTotal += apiAds; if (Math.abs(N(d.commission_ads) - apiAds) < 1) IK.cocok++; else { IK.beda++; IK.selisihAbs += Math.abs(N(d.commission_ads) - apiAds); } }
+    if (!cancelled && w.ac > 0) { EA.nKomisi++; EA.estKomisi += w.ec; EA.aktKomisi += w.ac; if (w.ac > w.ec + 1) EA.nKomisiLebihBesar++; else if (w.ac < w.ec - 1) EA.nKomisiLebihKecil++; }
+    if (!cancelled && w.aa > 0) { EA.nIklan++; EA.estIklan += w.ea; EA.aktIklan += w.aa; }
+    if (d.fee_total != null) {
+      let j = {}; try { j = JSON.parse(d.fee_json || '{}'); } catch {}
+      const st = N(j.komisi_afiliasi); F.n++; F.stmt += st; F.ac += w.ac; F.aa += w.aa; F.ec += w.ec; F.ea += w.ea;
+      if (Math.abs(st - w.ac) < 1) F.sama_ac++; else if (Math.abs(st - (w.ac + w.aa)) < 1) F.sama_acAa++; else F.lain++;
+    } else if (!cancelled) { F.nBelum++; F.ecBelum += w.ec; F.eaBelum += w.ea; }
+  }
   return { ok: true, jendela: { dari: from, sampai: to, hari: days }, penarikan: { halaman: r.pages, total_count: r.total, urutan: r.order, filter: r.filter, sort: r.sort, terpotong: r.truncated, paramNote: r.paramNote || null },
     tiktok: { pesananMentah: nRaw, pesananBerkreator: r.rows.length, barisSku: nSku, skuTanpaKreator: skuNoCreator, pesananBanyakKreator: ordersMultiCreator, kreatorUnik: ttByC.size, komisi: rv(ttComm), sebaranNilai: dist, jumlahSku: Object.fromEntries(Object.entries(sums).map(([k, v]) => [k, rv(v)])) },
     database: { tersambung: dbLinked.length, komisiTersambung: rv(sum(dbLinked, 'commission')), perPstatus: cnt(dbLinked, x => x.pstatus || 'NULL'), sampel: dbLinked.filter(x => x.is_sample).length, komisiDiPesananDibuangApp: rv(sum(dbLinked.filter(x => x.is_sample || ['CANCELLED', 'UNPAID'].includes(x.pstatus || (x.status === 'batal' ? 'CANCELLED' : 'X'))), 'commission')) },
-    silang: { tiktokTidakAdaDiTabelPesanan: notInDb, adaDiTabelTapiBelumTersambung: inDbNotLinked, kreatorBeda: creatorDiff, komisiSama: commSame, komisiBeda: commDiff, totalSelisihAbsolut: rv(commDiffAbs), contohKomisiBeda: exDiff, tersambungTapiTidakAdaDiTikTok: dbLinkedNotInTT.length, tanggalSebelumJendela: dayOutside },
-    halamanKreator: { pesananPenjualan: app.length, komisi: rv(app.reduce((a, x) => a + N(x.o.commission), 0)), kreatorBerjualan: appBy.size },
+    silang: { tiktokTidakAdaDiTabelPesanan: notInDb, adaDiTabelTapiBelumTersambung: inDbNotLinked, kreatorBeda: creatorDiff, komisiSama: commSame, komisiBeda: commDiff, totalSelisihAbsolut: rv(commDiffAbs), contohKomisiBeda: exDiff, tersambungTapiTidakAdaDiTikTok: dbLinkedNotInTT.length, contohTersambungTanpaTikTok: contohTanpaTikTok, contohBelumTersambung, tanggalSebelumJendela: dayOutside },
+    estimasiVsAktual: { pesananKomisiAktual: EA.nKomisi, estimasi: rv(EA.estKomisi), aktual: rv(EA.aktKomisi), aktualLebihBesar: EA.nKomisiLebihBesar, aktualLebihKecil: EA.nKomisiLebihKecil, pesananIklanAktual: EA.nIklan, estimasiIklan: rv(EA.estIklan), aktualIklan: rv(EA.aktIklan) },
+    kolomKomisiIklan: { cocokDenganTikTok: IK.cocok, beda: IK.beda, selisihAbsolut: rv(IK.selisihAbs), totalDatabase: rv(IK.dbTotal), totalTikTok: rv(IK.apiTotal) },
+    komisiIklanToko: { sudahCair: F.n, laporanPencairanKomisiAfiliasi: rv(F.stmt), apiAktualKomisi: rv(F.ac), apiAktualKomisiIklan: rv(F.aa), apiEstimasiKomisi: rv(F.ec), apiEstimasiKomisiIklan: rv(F.ea),
+      pesananPencairanSamaDenganKomisiSaja: F.sama_ac, pesananPencairanSamaDenganKomisiPlusIklan: F.sama_acAa, pesananPencairanLain: F.lain, belumCair: F.nBelum, belumCairEstimasiKomisi: rv(F.ecBelum), belumCairEstimasiKomisiIklan: rv(F.eaBelum) },
+    omzetBanding: { pesananJual: G.n, grossDatabase: rv(G.gross), apiHargaSatuan: rv(G.harga), apiHargaKaliJumlah: rv(G.hargaQty), sama_hargaSatuan: G.samaHarga, sama_hargaKaliJumlah: G.samaHargaQty, grossLebihKecil: G.grossLebihKecil, grossLebihBesar: G.grossLebihBesar },
+    halamanKreator: { hilangDiHalaman: hilangDiHalaman.length, contohHilang: hilangDiHalaman.slice(0, 10), pesananPenjualan: app.length, komisi: rv(app.reduce((a, x) => a + N(x.o.commission), 0)), kreatorBerjualan: appBy.size },
     perKreator: { jumlahKreatorTikTok: perC.length, denganSelisih: selisih.length, tanpaKreatorDiDb: perC.filter(x => x.tanpaKreatorDiDb).length, contoh: selisih.slice(0, 12) } };
 }

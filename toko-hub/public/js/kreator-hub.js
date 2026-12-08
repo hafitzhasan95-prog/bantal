@@ -45,7 +45,7 @@ async function tabLaporan(el) {
   <h3 style="margin:0 0 8px">Laporan ${p.type === 'minggu' ? 'mingguan' : 'bulanan'}: ${tgl(p.from)} s/d ${tgl(p.end)}</h3>
   <div class="grid g4">
     ${kpi('Omzet dari kreator', rpS(s.omzet), `${num(s.pesanan)} pesanan`, d.omzet, { icon: 'wallet', full: rp(s.omzet) })}
-    ${kpi('Komisi kreator', rpS(s.komisi), 'dibayar lewat platform', d.komisi, { icon: 'receipt', full: rp(s.komisi) })}
+    ${kpi('Komisi kreator', rpS(s.komisi), s.komisiIklan > 0 ? `termasuk iklan toko ${rpS(s.komisiIklan)}` : 'dibayar lewat platform', d.komisi, { icon: 'receipt', full: rp(s.komisi) })}
     ${m ? kpi('Untung dari kreator', s.untung == null ? dash : rpS(s.untung), s.untung == null ? 'isi modal produk (HPP) dulu' : `${s.margin != null ? 'margin ' + pctS(s.margin) + ' · ' : ''}${s.estimasi ? num(s.estimasi) + ' estimasi' : 'sudah cair'}`, null, { icon: 'up', cls: s.untung < 0 ? 'down' : '' }) : kpi('Pesanan dari kreator', num(s.pesanan), 'tidak termasuk yang batal', d.pesanan, { icon: 'cart' })}
     ${kpi('Kreator berjualan', num(s.kreatorAktif), `${num(s.kreatorBaru)} kreator baru`, d.kreatorAktif, { icon: 'users' })}
   </div>
@@ -174,7 +174,7 @@ async function tabReward(el) {
   const r = await api('/api/reward?month=' + H.month), t = r.total, ed = edit(), rule = r.rule;
   const tierRows = [...rule.tiers, ...Array.from({ length: Math.max(1, 3 - rule.tiers.length) }, () => ({ min: '', bonus: '', persen: '' }))];
   el.innerHTML = `<div class="toolbar"><label class="f" style="margin:0">Bulan <input type="month" id="rwMonth" value="${esc(H.month)}"></label><span class="grow"></span><button class="btn" data-h="print">${ic('download', 14)} Cetak</button></div>
-  <div class="grid g4">${kpi('Omzet kreator', rpS(t.omzet), `${tgl(r.from)} s/d ${tgl(r.to)}`, null, { full: rp(t.omzet) })}${kpi('Komisi platform', rpS(t.komisi), 'sudah dibayar lewat TikTok', null)}${kpi('Bonus reward', rpS(t.bonus), t.bonusPersenOmzet == null ? '' : `${pctS(t.bonusPersenOmzet)} dari omzet`, null)}${kpi('Sudah dibayar', rpS(t.dibayar), `dari bonus ${rpS(t.bonus)}`, null)}</div>
+  <div class="grid g4">${kpi('Omzet kreator', rpS(t.omzet), `${tgl(r.from)} s/d ${tgl(r.to)}`, null, { full: rp(t.omzet) })}${kpi('Komisi platform', rpS(t.komisi), 'komisi + iklan toko, lewat TikTok', null)}${kpi('Bonus reward', rpS(t.bonus), t.bonusPersenOmzet == null ? '' : `${pctS(t.bonusPersenOmzet)} dari omzet`, null)}${kpi('Sudah dibayar', rpS(t.dibayar), `dari bonus ${rpS(t.bonus)}`, null)}</div>
   ${r.aturanKosong ? note('Aturan reward belum diisi, jadi bonus semua kreator masih Rp 0. Isi aturannya di bawah.') : ''}
   <div class="card" style="margin-top:14px"><div class="ch"><h3>Aturan reward</h3><span class="mut small">berlaku untuk semua bulan</span></div>
     <form class="hform" data-hform="rule"><div class="mut small" style="margin-bottom:6px">Tingkat omzet: kreator mendapat bonus tingkat tertinggi yang tercapai (bonus tetap + persen dari omzetnya).</div>

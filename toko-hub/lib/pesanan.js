@@ -12,6 +12,8 @@ import { today, addDays } from './dates.js';
 
 const CAT = { UNPAID: 'belumDibayar', AWAITING_SHIPMENT: 'belumDiproses', ON_HOLD: 'belumDiproses', PARTIALLY_SHIPPING: 'diproses', AWAITING_COLLECTION: 'diproses', IN_TRANSIT: 'diproses', DELIVERED: 'diproses', COMPLETED: 'diproses', CANCELLED: 'batal' };
 const LEGACY = { batal: 'batal', proses: 'belumDiproses', dikirim: 'diproses', selesai: 'diproses' };   // baris lama / impor Shopee yang belum punya status asli
+// Komisi kreator yang benar-benar menjadi biaya toko = komisi biasa + komisi iklan toko (keduanya dipotong TikTok saat pencairan).
+export const komisiTotal = o => (o.commission || 0) + (o.commission_ads || 0);
 export const catOf = o => CAT[String(o.pstatus || '').toUpperCase()] || LEGACY[o.status] || 'belumDiproses';
 const LEGACY_PS = { batal: 'CANCELLED', proses: 'AWAITING_SHIPMENT', dikirim: 'IN_TRANSIT', selesai: 'COMPLETED' };   // untuk data tanpa status asli (impor file)
 const PIHAK = { BUYER: 'Pembeli', SELLER: 'Penjual', SYSTEM: 'Platform / sistem' };
@@ -38,7 +40,7 @@ export function economics(o, its, ctx) {
   if (sell) {
     if (o.fee_total != null) { biaya = o.fee_total; try { rinci = JSON.parse(o.fee_json || '{}'); } catch { rinci = {}; } aktual = true; diterima = o.settled; }
     else if (ctx.rates) {
-      const aff = o.commission || 0, lain = revenue * ctx.rates.other;
+      const aff = komisiTotal(o), lain = revenue * ctx.rates.other;
       biaya = lain + ctx.rates.ship + aff; rinci = { biaya_platform_estimasi: lain, ongkir: ctx.rates.ship, komisi_afiliasi: aff }; diterima = revenue - biaya;
     }
   }
@@ -55,7 +57,7 @@ export async function pesananReport(f, day) {
   day = /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? day : today();
   const ids = await shopIds({ platform: f.platform, shop: f.shop }), L = inList(ids);
   const rows = await db.all(`SELECT o.id, o.shop_id, s.name AS shop, s.platform, o.order_no, o.day, o.ordered_at, o.status, o.pstatus, o.gross, o.list_value, o.settled, o.fee_total, o.fee_json,
-        o.commission, o.creator_id, c.handle AS creator, o.cancel_reason, o.cancel_by, o.is_cod, o.pay_method, COALESCE(o.is_sample,0) AS is_sample, o.buyer_hash
+        o.commission, o.commission_ads, o.creator_id, c.handle AS creator, o.cancel_reason, o.cancel_by, o.is_cod, o.pay_method, COALESCE(o.is_sample,0) AS is_sample, o.buyer_hash
       FROM orders o JOIN shops s ON s.id=o.shop_id LEFT JOIN creators c ON c.id=o.creator_id
       WHERE o.shop_id IN ${L} AND o.day = ? ORDER BY COALESCE(o.ordered_at, o.day) DESC, o.id DESC LIMIT 2000`, [day]);
   const oids = rows.map(r => r.id), hashes = [...new Set(rows.map(r => r.buyer_hash).filter(Boolean))];
@@ -107,7 +109,7 @@ export async function pesananReport(f, day) {
     out.push({
       id: o.id, no: o.order_no, waktu: o.ordered_at || null, tgl: o.day, toko: o.shop, platform: o.platform, kategori: kat, pstatus: o.pstatus || null, batalOleh: kat === 'batal' ? pihakOf(o.cancel_by) : null, alasan: o.cancel_reason || null,
       cod: !!o.is_cod, sampel: !!o.is_sample, barang: its, qty, hargaCoret: R(o.list_value), harga: R(revenue), diterima: R(diterima), biaya: R(biaya), biayaAktual: aktual,
-      rinci: rinci ? Object.fromEntries(Object.entries(rinci).map(([k, v]) => [k, R(v)])) : null, komisiKreator: R(o.commission || 0), modal: sell && !noHpp ? R(modal) : null, modalKosong: sell && noHpp, iklan: R(iklan),   // modal hanya untuk pesanan yang benar-benar terjual
+      rinci: rinci ? Object.fromEntries(Object.entries(rinci).map(([k, v]) => [k, R(v)])) : null, komisiKreator: R(komisiTotal(o)), modal: sell && !noHpp ? R(modal) : null, modalKosong: sell && noHpp, iklan: R(iklan),   // modal hanya untuk pesanan yang benar-benar terjual
       untung: R(untung), estimasi: untung != null && !aktual, tanpaUntung: alasanTanpa, sumber: o.creator_id ? { tipe: 'affiliator', kreator: o.creator } : { tipe: 'lainnya' }, pembeli: beli,
     });
   }

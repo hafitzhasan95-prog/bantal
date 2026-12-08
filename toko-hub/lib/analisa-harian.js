@@ -31,7 +31,7 @@ export async function analisaHarian(f, from, to) {
   to = ok(to) ? to : today(); from = ok(from) ? from : to; if (from > to) from = to; if (daysBetween(from, to) > 119) from = addDays(to, -119);
   const ids = await shopIds({ platform: f.platform, shop: f.shop }), L = inList(ids), len = daysBetween(from, to) + 1, pFrom = addDays(from, -len), pTo = addDays(from, -1);
   const [orders, items, hppRows, adRows, rates, tt, ttPrev] = await Promise.all([
-    db.all(`SELECT id, shop_id, day, ordered_at, status, pstatus, gross, settled, fee_total, fee_json, commission, COALESCE(is_sample,0) AS is_sample FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, [from, to]),
+    db.all(`SELECT id, shop_id, day, ordered_at, status, pstatus, gross, settled, fee_total, fee_json, commission, commission_ads, COALESCE(is_sample,0) AS is_sample FROM orders WHERE shop_id IN ${L} AND day BETWEEN ? AND ?`, [from, to]),
     db.all(`SELECT i.order_id, i.sku, i.qty FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id IN ${L} AND o.day BETWEEN ? AND ?`, [from, to]),
     db.all(`SELECT shop_id, sku, hpp FROM products WHERE shop_id IN ${L}`),
     db.all(`SELECT shop_id, day, COALESCE(MAX(CASE WHEN sku='' THEN spend END), SUM(spend)) AS spend FROM ad_spend WHERE shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY shop_id, day`, [from, to]),

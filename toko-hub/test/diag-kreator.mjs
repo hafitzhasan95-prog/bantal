@@ -67,7 +67,8 @@ try {
     assert.equal(r.j.silang.tiktokTidakAdaDiTabelPesanan, 5); assert.equal(r.j.database.tersambung, 24);
     assert.equal(r.j.silang.komisiBeda, 0); assert.equal(r.j.silang.kreatorBeda, 0); assert.equal(r.j.silang.tersambungTapiTidakAdaDiTikTok, 0);
     assert.equal(r.j.halamanKreator.pesananPenjualan, 24);
-    assert.equal(r.j.perKreator.denganSelisih, 5, 'kreator dari 5 pesanan yang belum ada di toko + hanya sebagian pesanannya: selisih terdeteksi');
+    assert.equal(r.j.perKreator.denganSelisih, 0, 'pembanding per kreator hanya memakai pesanan yang ada di toko dan terhitung penjualan');
+    assert.equal(r.j.omzetBanding.pesananJual, 24); assert.equal(r.j.omzetBanding.grossDatabase, 24 * 50000);
     assert.equal(r.j.tiktok.sebaranNilai['pesanan.status'].DELIVERED, 30); assert.equal(r.j.tiktok.sebaranNilai['sku.settlement_status'].PENDING > 0, true);
   });
   await ok('selisih komisi terdeteksi, lengkap dengan nilainya', async () => {
@@ -77,12 +78,13 @@ try {
   });
   await ok('pesanan batal dan tersambung ke kreator: tidak ikut halaman Kreator, tapi komisinya terlihat sebagai "dibuang app"', async () => {
     await q("UPDATE orders SET pstatus='CANCELLED' WHERE order_no='AO-2'");
-    const r = (await diag({})).j; assert.equal(r.halamanKreator.pesananPenjualan, 23); assert.equal(r.database.perPstatus.CANCELLED, 1); assert.equal(r.database.komisiDiPesananDibuangApp, 1500);
+    const r = (await diag({})).j; assert.equal(r.perKreator.denganSelisih, 1, 'hanya kreator AO-1 (komisi diubah di langkah sebelumnya); pesanan batal bukan selisih'); assert.equal(r.halamanKreator.pesananPenjualan, 23); assert.equal(r.database.perPstatus.CANCELLED, 1); assert.equal(r.database.komisiDiPesananDibuangApp, 1500);
   });
   await ok('tautan salah dan tautan yang tidak ada di TikTok terdeteksi', async () => {
     await q("UPDATE orders SET creator_id=(SELECT id FROM creators WHERE handle='@kreator1') WHERE order_no='AO-0'");   // AO-0 milik kreator0 di TikTok
     await q("UPDATE orders SET creator_id=(SELECT id FROM creators WHERE handle='@kreator0') WHERE order_no='AO-4'");   // AO-4 tidak berkreator di TikTok
     const r = (await diag({})).j; assert.equal(r.silang.kreatorBeda, 1); assert.equal(r.silang.tersambungTapiTidakAdaDiTikTok, 1);
+    assert.ok(r.perKreator.denganSelisih >= 2, 'kreator yang salah tautan muncul di perbandingan'); assert.equal(r.silang.contohTersambungTanpaTikTok.length, 1);
   });
   await ok('privasi: tidak ada nama/akun/id kreator maupun id pesanan di hasil', async () => {
     const r = await diag({}); assert.ok(!/kreator\d|dua_[ab]|AO-\d|CIPHER1|AT-PALSU/i.test(r.raw), 'hasil memuat identitas');

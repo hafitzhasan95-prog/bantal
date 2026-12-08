@@ -388,7 +388,7 @@ async function api(req, res, url) {
       const c = (await creatorsReport(f)).rows.find(r => r.id === id); if (!c) return send(res, 404, { error: 'Tidak ditemukan' });
       const [samples, orders] = await Promise.all([
         db.all('SELECT * FROM samples WHERE creator_id=? ORDER BY sent_day DESC', [id]),
-        db.all(`SELECT o.order_no, o.day, o.gross, o.commission, s.name AS shop FROM orders o JOIN shops s ON s.id=o.shop_id WHERE o.creator_id=? AND ${SELL('o')} ORDER BY o.day DESC LIMIT 50`, [id]),
+        db.all(`SELECT o.order_no, o.day, o.gross, o.commission + COALESCE(o.commission_ads,0) AS commission, s.name AS shop FROM orders o JOIN shops s ON s.id=o.shop_id WHERE o.creator_id=? AND ${SELL('o')} ORDER BY o.day DESC LIMIT 50`, [id]),
       ]);
       return send(res, 200, { creator: c, samples, orders });
     }

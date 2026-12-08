@@ -196,9 +196,9 @@ export async function creatorsReport(f) {
   const [base, smpR, allR, perR, un] = await Promise.all([
     db.all('SELECT * FROM creators ORDER BY name'),
     db.all(`SELECT creator_id AS id, COUNT(*) AS n, SUM(cost) AS cost, SUM(CASE WHEN status='sudah_posting' THEN 1 ELSE 0 END) AS posted, SUM(CASE WHEN status='tidak_posting' THEN 1 ELSE 0 END) AS nopost, SUM(CASE WHEN status IN ('dikirim','diterima') THEN 1 ELSE 0 END) AS waiting, MAX(sent_day) AS last_day FROM samples GROUP BY creator_id`),
-    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} GROUP BY creator_id`),
-    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY creator_id`, W),
-    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet, COALESCE(SUM(commission),0) AS kom FROM orders WHERE creator_id IS NULL AND commission>0 AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
+    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission + COALESCE(commission_ads,0)) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} GROUP BY creator_id`),
+    db.all(`SELECT creator_id AS id, SUM(gross) AS omzet, SUM(commission + COALESCE(commission_ads,0)) AS kom, COUNT(*) AS n FROM orders WHERE creator_id IS NOT NULL AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ? GROUP BY creator_id`, W),
+    db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(gross),0) AS omzet, COALESCE(SUM(commission + COALESCE(commission_ads,0)),0) AS kom FROM orders WHERE creator_id IS NULL AND commission>0 AND ${SELL()} AND shop_id IN ${L} AND day BETWEEN ? AND ?`, W),
   ]);
   const byId = r => Object.fromEntries(r.map(x => [x.id, x]));
   const smp = byId(smpR), allT = byId(allR), perT = byId(perR);

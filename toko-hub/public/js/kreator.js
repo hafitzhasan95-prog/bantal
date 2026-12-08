@@ -20,7 +20,7 @@ export async function pageKreator() {
     ${kpi('Kreator aktif', `${t.aktif} / ${t.kreator}`, 'sudah posting atau jualan', null, { icon: 'users' })}
     ${kpi('Sampel belum posting', num(waiting), 'perlu diingatkan', null, { icon: 'clock' })}
     ${kpi('Modal sampel', rpS(t.biayaSampel), 'total semua sampel', null, { icon: 'gift' })}
-    ${kpi('Omzet dari kreator', rpS(t.omzet), `komisi ${rpS(t.komisi)}`, null, { icon: 'cart' })}
+    ${kpi('Omzet dari kreator', rpS(t.omzet), `komisi ${rpS(t.komisi)} (termasuk iklan toko)`, null, { icon: 'cart' })}
   </div>
   ${cr.tanpaNama.pesanan ? `<div class="note">${ic('link', 16)}<div><b>Afiliasi tanpa nama kreator:</b> ${num(cr.tanpaNama.pesanan)} pesanan (${rpS(cr.tanpaNama.omzet)} omzet) membayar komisi ${rpS(cr.tanpaNama.komisi)} pada periode ini. File Shopee tidak mencantumkan nama kreatornya.</div></div>` : ''}
   <div class="card"><div class="tabs scrolltabs">${TABS.filter(([k]) => k !== 'iklan' || can('keuangan:lihat')).map(([k, l]) => `<button data-tab="${k}" class="${kst.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="kBody"></div></div>`;

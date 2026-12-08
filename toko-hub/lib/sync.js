@@ -71,11 +71,11 @@ async function persistAffiliate(shopId, rows) {
       if (byKey.has(bare(u))) continue;
       byKey.set(bare(u), (await t.run("INSERT INTO creators(name,handle,status,source) VALUES(?,?, 'aktif', 'tiktok') RETURNING id", [u, '@' + u])).rows[0].id); newCreators++;
     }
-    const upd = [...new Map(rows.map(r => [r.order_no, r])).values()].map(r => ({ no: r.order_no, cid: byKey.get(bare(r.creator)), com: r.commission, cont: r.content_id || null, ctype: r.content_type || null }));
+    const upd = [...new Map(rows.map(r => [r.order_no, r])).values()].map(r => ({ no: r.order_no, cid: byKey.get(bare(r.creator)), com: r.commission, ads: r.commission_ads || 0, cont: r.content_id || null, ctype: r.content_type || null }));
     const hit = new Set();
     for (const part of chunks(upd, 5000)) {
-      for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com, content_id=COALESCE(v.cont, o.content_id), content_type=COALESCE(v.ctype, o.content_type) FROM unnest(?::text[], ?::int[], ?::float8[], ?::text[], ?::text[]) AS v(ono, cid, com, cont, ctype) WHERE o.shop_id=? AND o.order_no=v.ono RETURNING o.order_no',
-        [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com), part.map(x => x.cont), part.map(x => x.ctype), shopId])).rows) hit.add(r.order_no);
+      for (const r of (await t.run('UPDATE orders o SET creator_id=v.cid, commission=v.com, commission_ads=v.ads, content_id=COALESCE(v.cont, o.content_id), content_type=COALESCE(v.ctype, o.content_type) FROM unnest(?::text[], ?::int[], ?::float8[], ?::float8[], ?::text[], ?::text[]) AS v(ono, cid, com, ads, cont, ctype) WHERE o.shop_id=? AND o.order_no=v.ono RETURNING o.order_no',
+        [part.map(x => x.no), part.map(x => x.cid), part.map(x => x.com), part.map(x => x.ads), part.map(x => x.cont), part.map(x => x.ctype), shopId])).rows) hit.add(r.order_no);
     }
     return { linked: hit.size, newCreators };
   });

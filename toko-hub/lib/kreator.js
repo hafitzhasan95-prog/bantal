@@ -3,7 +3,7 @@
 // money = false (peran tanpa izin keuangan): untung, modal, dan biaya turunannya tidak dikirim.
 import { db, getSetting, setSetting } from './db.js';
 import { shopIds, inList, SELL } from './analytics.js';
-import { economics, feeRates } from './pesanan.js';
+import { economics, feeRates, komisiTotal } from './pesanan.js';
 import { today, addDays, daysBetween } from './dates.js';
 import { iklanPerAkun } from './iklan.js';
 import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward, rekomendasi, statVideo } from './kreator-tools.js';
@@ -16,7 +16,7 @@ const lower = s => String(s || '').toLowerCase().replace(/^@/, '');
 export async function ordersWithEcon(L, from, to, { creatorIds } = {}) {
   const cr = creatorIds ? ' AND o.creator_id = ANY(?::int[])' : '', par = creatorIds ? [from, to, creatorIds] : [from, to];
   const [orders, items, hppRows, rates] = await Promise.all([
-    db.all(`SELECT o.id, o.shop_id, o.order_no, o.day, o.status, o.pstatus, o.gross, o.settled, o.fee_total, o.fee_json, o.commission, o.creator_id, o.content_id, o.content_type, COALESCE(o.is_sample,0) AS is_sample
+    db.all(`SELECT o.id, o.shop_id, o.order_no, o.day, o.status, o.pstatus, o.gross, o.settled, o.fee_total, o.fee_json, o.commission, o.commission_ads, o.creator_id, o.content_id, o.content_type, COALESCE(o.is_sample,0) AS is_sample
       FROM orders o WHERE o.shop_id IN ${L} AND o.creator_id IS NOT NULL AND o.day BETWEEN ? AND ?${cr}`, par),
     db.all(`SELECT i.order_id, i.sku, i.qty FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.shop_id IN ${L} AND o.creator_id IS NOT NULL AND o.day BETWEEN ? AND ?${cr}`, par),
     db.all(`SELECT shop_id, sku, hpp FROM products WHERE shop_id IN ${L}`), feeRates(L, to),
@@ -28,8 +28,8 @@ export async function ordersWithEcon(L, from, to, { creatorIds } = {}) {
   return out;
 }
 const sumEc = rows => {
-  const a = { omzet: 0, pesanan: rows.length, komisi: 0, untung: 0, untungN: 0, tanpaModal: 0, estimasi: 0 };
-  for (const { o, e } of rows) { a.omzet += e.revenue; a.komisi += o.commission || 0; if (e.untung != null) { a.untung += e.untung; a.untungN++; if (!e.aktual) a.estimasi++; } else if (e.noHpp) a.tanpaModal++; }
+  const a = { omzet: 0, pesanan: rows.length, komisi: 0, komisiIklan: 0, untung: 0, untungN: 0, tanpaModal: 0, estimasi: 0 };
+  for (const { o, e } of rows) { a.omzet += e.revenue; a.komisi += komisiTotal(o); a.komisiIklan += o.commission_ads || 0; if (e.untung != null) { a.untung += e.untung; a.untungN++; if (!e.aktual) a.estimasi++; } else if (e.noHpp) a.tanpaModal++; }
   return a;
 };
 const stripMoney = (r, keys) => { for (const k of keys) delete r[k]; return r; };
@@ -61,7 +61,7 @@ export async function performaKreator(f, from, to, { money = true } = {}) {
     const vids = new Set(rs.map(x => x.o.content_id).filter(Boolean)), sampelTotal = s.cost + s.ship;
     const last = rs.reduce((m, x) => (x.o.day > m ? x.o.day : m), '');
     return { id: c.id, name: c.name, handle: c.handle, kind: c.kind, tier: tierOf(c.followers), niche: c.niche, followers: c.followers, status: c.status, rate_card: c.rate_card, source: c.source,
-      omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), aov: a.pesanan ? R(a.omzet / a.pesanan) : null, video: vids.size, posting: P.get(c.id) || 0,
+      omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), komisiIklan: R(a.komisiIklan), aov: a.pesanan ? R(a.omzet / a.pesanan) : null, video: vids.size, posting: P.get(c.id) || 0,
       tayangan30: vs.tayangan30 ?? null, er: vs.er ?? null, sampel: s.n, sampelBiaya: R(s.cost), sampelOngkir: R(s.ship), terakhirJual: last || null,
       untung: a.untungN ? R(a.untung) : null, untungN: a.untungN, tanpaModal: a.tanpaModal, estimasi: a.estimasi, bersih: a.untungN ? R(a.untung - sampelTotal) : null };
   });
@@ -193,7 +193,7 @@ async function ringkasPeriode(f, from, to, money) {
     db.get(`SELECT COUNT(*)::int AS n FROM (SELECT creator_id, MIN(day) AS d FROM orders WHERE shop_id IN ${L} AND creator_id IS NOT NULL AND ${SELL()} GROUP BY creator_id) f JOIN creators c ON c.id=f.creator_id
       WHERE c.source='tiktok' AND f.d BETWEEN ? AND ? AND f.d > ?`, [from, to, minNew])]);
   const a = sumEc(rows), byC = new Map(); for (const r of rows) byC.set(r.o.creator_id, (byC.get(r.o.creator_id) || 0) + r.e.revenue);
-  const r = { omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), kreatorAktif: byC.size, videoAktif: new Set(rows.map(x => x.o.content_id).filter(Boolean)).size, kreatorBaru: manual.n + auto.n, sampel: smp.n, sampelBiaya: R(smp.cost + smp.ship), posting: posts.n,
+  const r = { omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), komisiIklan: R(a.komisiIklan), kreatorAktif: byC.size, videoAktif: new Set(rows.map(x => x.o.content_id).filter(Boolean)).size, kreatorBaru: manual.n + auto.n, sampel: smp.n, sampelBiaya: R(smp.cost + smp.ship), posting: posts.n,
     untung: a.untungN ? R(a.untung) : null, tanpaModal: a.tanpaModal, estimasi: a.estimasi, margin: a.untungN && rows.length ? a.untung / rows.filter(x => x.e.untung != null).reduce((m, x) => m + x.e.revenue, 0) : null };
   if (!money) stripMoney(r, MONEY_KEYS);
   return { r, byC };
@@ -257,7 +257,7 @@ export async function pesananKampanye(c, f, { money = true } = {}) {
   const cids = (await db.all('SELECT creator_id FROM campaign_creators WHERE campaign_id=?', [c.id])).map(x => x.creator_id);
   if (!cids.length || from > to) return [];
   const names = new Map((await db.all('SELECT id, name, handle FROM creators WHERE id = ANY(?::int[])', [cids])).map(x => [x.id, x]));
-  return (await ordersWithEcon(L, from, to, { creatorIds: cids })).sort((a, b) => (a.o.day < b.o.day ? -1 : 1)).map(({ o, e }) => ({ order_no: o.order_no, day: o.day, kreator: names.get(o.creator_id)?.name, handle: names.get(o.creator_id)?.handle, content_id: o.content_id, omzet: R(e.revenue), komisi: R(o.commission || 0), untung: money && e.untung != null ? R(e.untung) : null }));
+  return (await ordersWithEcon(L, from, to, { creatorIds: cids })).sort((a, b) => (a.o.day < b.o.day ? -1 : 1)).map(({ o, e }) => ({ order_no: o.order_no, day: o.day, kreator: names.get(o.creator_id)?.name, handle: names.get(o.creator_id)?.handle, content_id: o.content_id, omzet: R(e.revenue), komisi: R(komisiTotal(o)), untung: money && e.untung != null ? R(e.untung) : null }));
 }
 
 // ---------- Iklan video per kreator ----------
