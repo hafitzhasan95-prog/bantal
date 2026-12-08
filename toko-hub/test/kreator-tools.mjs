@@ -1,6 +1,6 @@
 // Menguji alat hitung Kreator (fungsi murni): kelompok, keterlibatan, cek tarif, tautan, template, WhatsApp, reward, SPK, CSV.
 import assert from 'node:assert/strict';
-import { tierOf, engagement, posisiEr, ratecard, parsePostUrl, hostTikTokOk, renderTemplate, waNumber, waLink, cleanRule, hitungReward, buatSpk, toCsv, rekomendasi, statVideo } from '../lib/kreator-tools.js';
+import { tierOf, engagement, posisiEr, ratecard, parsePostUrl, hostTikTokOk, renderTemplate, waNumber, waLink, cleanRule, hitungReward, buatSpk, toCsv, rekomendasi, statVideo, cleanRewardConfig, aturanUntuk, targetBerikut, ruleKosong } from '../lib/kreator-tools.js';
 import { resolveShort } from '../lib/routes-kreator.js';
 
 let n = 0;
@@ -86,6 +86,15 @@ await ok('aturan reward: persen > 100 ditolak; tingkat tanpa bonus dibuang; masu
   assert.throws(() => cleanRule({ tiers: [{ min: 1, persen: 150 }] }), /100/);
   assert.equal(cleanRule({ tiers: [{ min: 1000, bonus: 0, persen: 0 }, { min: 'x', bonus: 5 }] }).tiers.length, 0);
   assert.deepEqual(cleanRule(null), { tiers: [], bonusPerVideo: 0, minVideo: 0, maks: 0 }); assert.deepEqual(cleanRule('abc'), { tiers: [], bonusPerVideo: 0, minVideo: 0, maks: 0 });
+});
+await ok('konfigurasi reward: level bernama, dasar hitung, aturan untuk level, tingkat berikutnya', () => {
+  const c = cleanRewardConfig({ tiers: [{ min: 1e6, bonus: 50000 }], dasar: 'aneh', levels: [{ name: ' Emas ', tiers: [{ min: 5e5, bonus: 90000 }] }, { name: '', tiers: [{ min: 1, bonus: 1 }] }] });
+  assert.equal(c.dasar, 'bukan-batal', 'dasar tidak dikenal kembali ke bawaan'); assert.deepEqual(c.levels.map(l => l.name), ['Emas'], 'nama dipangkas, level tanpa nama dibuang');
+  assert.equal(cleanRewardConfig({ dasar: 'selesai' }).dasar, 'selesai'); assert.deepEqual(cleanRewardConfig(null).levels, []); assert.equal(cleanRewardConfig({ levels: Array.from({ length: 12 }, (_, i) => ({ name: 'L' + i })) }).levels.length, 8, 'paling banyak 8 level');
+  assert.throws(() => cleanRewardConfig({ levels: [{ name: 'Standar' }] }), /Standar/); assert.throws(() => cleanRewardConfig({ levels: [{ name: 'A' }, { name: 'a' }] }), /dua kali/);
+  assert.equal(aturanUntuk(c, 'Emas').nama, 'Emas'); assert.equal(aturanUntuk(c, 'Emas').rule.tiers[0].bonus, 90000); assert.equal(aturanUntuk(c, 'Tidak ada').nama, 'Standar'); assert.equal(aturanUntuk(c, null).rule, c);
+  assert.deepEqual(targetBerikut(c, { omzet: 400000, videoAktif: 1 }), { min: 1e6, kurang: 600000, bonus: 50000 }); assert.equal(targetBerikut(c, { omzet: 1e6, videoAktif: 1 }), null);
+  assert.equal(ruleKosong(cleanRewardConfig({})), true); assert.equal(ruleKosong(cleanRewardConfig({ levels: [{ name: 'A', tiers: [{ min: 1, bonus: 5 }] }] })), false, 'level berisi aturan = tidak kosong'); assert.equal(ruleKosong(cleanRewardConfig({ levels: [{ name: 'A' }] })), true);
 });
 await ok('SPK: memuat para pihak, fee, komisi, periode, dan catatan bukan nasihat hukum', () => {
   const s = buatSpk({ pihak1: 'Toko Maju', creator: { name: 'Dinda', handle: '@dinda', address: 'Jl. Mawar 1' }, campaign: { name: 'Promo Akhir Tahun', start_day: '2026-12-01', end_day: '2026-12-31' }, tarif: 500000, komisiPersen: 12, jumlahVideo: 3, pembayaran: 'setelah posting', tanggal: '2026-11-30' });

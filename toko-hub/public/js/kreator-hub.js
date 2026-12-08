@@ -169,22 +169,43 @@ async function campOpen(id) {
 }
 
 // ===================== Reward =====================
+// Satu blok aturan (tingkat omzet + bonus per video + syarat + batas). Dipakai untuk aturan dasar ("Standar") dan tiap level.
+const ruleBlock = (rl, ed) => {
+  const dis = ed ? '' : 'disabled', tierRows = [...rl.tiers, ...Array.from({ length: Math.max(1, 3 - rl.tiers.length) }, () => ({ min: '', bonus: '', persen: '' }))];
+  return `${tierRows.map(x => `<div class="form3 tier">${fld('Omzet minimal (Rp)', `<input data-t="min" inputmode="numeric" value="${esc(x.min)}" ${dis}>`)}${fld('Bonus tetap (Rp)', `<input data-t="bonus" inputmode="numeric" value="${esc(x.bonus)}" ${dis}>`)}${fld('+ persen omzet (%)', `<input data-t="persen" inputmode="decimal" value="${esc(x.persen)}" ${dis}>`)}</div>`).join('')}
+    <div class="form3">${fld('Bonus per video yang menghasilkan pesanan (Rp)', `<input data-f="bonusPerVideo" inputmode="numeric" value="${esc(rl.bonusPerVideo || '')}" ${dis}>`)}${fld('Syarat minimal video berjualan', `<input data-f="minVideo" inputmode="numeric" value="${esc(rl.minVideo || '')}" ${dis}>`)}${fld('Batas bonus per kreator (Rp, 0 = tanpa batas)', `<input data-f="maks" inputmode="numeric" value="${esc(rl.maks || '')}" ${dis}>`)}</div>`;
+};
+const readBlock = root => ({ tiers: [...root.querySelectorAll('.tier')].map(r => ({ min: r.querySelector('[data-t=min]').value, bonus: r.querySelector('[data-t=bonus]').value, persen: r.querySelector('[data-t=persen]').value })).filter(x => x.min !== ''),
+  bonusPerVideo: root.querySelector('[data-f=bonusPerVideo]').value, minVideo: root.querySelector('[data-f=minVideo]').value, maks: root.querySelector('[data-f=maks]').value });
+// "-50.000", "1.500.000", "−20000" -> angka bulat (boleh negatif). Kosong/tidak terbaca = 0.
+const nb = v => String(v).replace(/ /g, '\u00a0');
+const parseRp = v => { const s = String(v ?? '').trim(), neg = /^[-−]/.test(s), n = Number(s.replace(/[^\d]/g, '')) || 0; return neg ? -n : n; };
+const DASAR_OPSI = [['bukan-batal', 'Semua pesanan yang bukan batal (angka muncul lebih cepat)'], ['selesai', 'Hanya pesanan yang sudah diterima pembeli (lebih pasti)']];
 async function tabReward(el) {
   H.tab = 'reward'; if (!H.month) H.month = S.me.today.slice(0, 7);
-  const r = await api('/api/reward?month=' + H.month), t = r.total, ed = edit(), rule = r.rule;
-  const tierRows = [...rule.tiers, ...Array.from({ length: Math.max(1, 3 - rule.tiers.length) }, () => ({ min: '', bonus: '', persen: '' }))];
-  el.innerHTML = `<div class="toolbar"><label class="f" style="margin:0">Bulan <input type="month" id="rwMonth" value="${esc(H.month)}"></label><span class="grow"></span><button class="btn" data-h="print">${ic('download', 14)} Cetak</button></div>
-  <div class="grid g4">${kpi('Omzet kreator', rpS(t.omzet), `${tgl(r.from)} s/d ${tgl(r.to)}`, null, { full: rp(t.omzet) })}${kpi('Komisi platform', rpS(t.komisi), 'komisi + iklan toko, lewat TikTok', null)}${kpi('Bonus reward', rpS(t.bonus), t.bonusPersenOmzet == null ? '' : `${pctS(t.bonusPersenOmzet)} dari omzet`, null)}${kpi('Sudah dibayar', rpS(t.dibayar), `dari bonus ${rpS(t.bonus)}`, null)}</div>
+  const r = await api('/api/reward?month=' + H.month), t = r.total, ed = edit(), rule = r.rule, lvls = rule.levels || [], dis = ed ? '' : 'disabled';
+  const lvlBlocks = [...lvls, ...(lvls.length < 8 ? [{ name: '', tiers: [], bonusPerVideo: 0, minVideo: 0, maks: 0, baru: true }] : [])];
+  const penyTxt = t.penyesuaian ? ` ${t.penyesuaian > 0 ? '+' : '−'} ${rpS(Math.abs(t.penyesuaian))} penyesuaian` : '';
+  const lunas = ed && !r.berjalan && t.perluDibayar > 0;
+  el.innerHTML = `<div class="toolbar noprint"><label class="f" style="margin:0">Bulan <input type="month" id="rwMonth" value="${esc(H.month)}"></label><span class="grow"></span>${lunas ? `<button class="btn" data-h="rw-lunas">Tandai lunas semua (${num(t.perluDibayar)})</button>` : ''}<a class="btn" href="/api/reward/ekspor?month=${esc(r.month)}">${ic('download', 14)} Ekspor CSV</a><button class="btn" data-h="print">${ic('download', 14)} Cetak</button></div>
+  <div class="grid g4">${kpi('Omzet kreator', rpS(t.omzet), `${tgl(r.from)} s/d ${tgl(r.to)}`, null, { full: rp(t.omzet) })}${kpi('Komisi platform', rpS(t.komisi), 'komisi + iklan toko, lewat TikTok', null)}${kpi('Harus dibayar', rpS(t.harusDibayar), `bonus ${rpS(t.bonus)}${penyTxt}${t.bonusPersenOmzet == null ? '' : ` · ${pctS(t.bonusPersenOmzet)} omzet`}`, null, { full: rp(t.harusDibayar) })}${kpi('Sisa belum dibayar', rpS(t.sisaBayar), t.perluDibayar ? `${num(t.perluDibayar)} kreator · sudah dibayar ${rpS(t.dibayar)}` : `sudah dibayar ${rpS(t.dibayar)}`, null, { cls: t.sisaBayar > 0 ? 'down' : '', full: rp(t.sisaBayar) })}</div>
   ${r.aturanKosong ? note('Aturan reward belum diisi, jadi bonus semua kreator masih Rp 0. Isi aturannya di bawah.') : ''}
+  <div class="card" style="margin-top:14px"><div class="ch"><h3>Reward ${esc(r.month)}</h3><span class="mut small">penyesuaian boleh minus (potongan) atau plus (tambahan)</span></div><div class="tw"><table class="at"><thead><tr><th>Kreator</th><th class="n">Omzet</th><th class="n">Video</th><th class="n">Bonus</th><th class="n">Harus dibayar</th><th>Penyesuaian &amp; pembayaran</th></tr></thead><tbody>
+  ${r.rows.map(x => {
+    const tb = x.targetBerikut, st = x.tercatat ? x.tercatat.status : 'belum', lunasTxt = x.sisa > 0 ? `sisa ${rp(x.sisa)}` : (x.tercatat && x.tercatat.status === 'dibayar' ? 'lunas' : dash);
+    return `<tr><td><b>${esc(x.name)}</b><span class="sub">${esc(x.handle || '')}</span>${lvls.length ? (ed ? `<select data-hchg="rw-level" data-cr="${x.creator_id}" style="margin-top:4px;max-width:150px"><option value="">Standar</option>${lvls.map(l => `<option value="${esc(l.name)}" ${x.levelDipilih === l.name ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : `<span class="sub">level ${esc(x.level)}</span>`) : ''}</td>
+    <td class="n" data-l="Omzet">${rp(x.omzet)}<span class="sub" style="white-space:normal">${num(x.pesanan)} pesanan</span><span class="sub" style="white-space:normal">komisi ${nb(rp(x.komisi))}</span></td><td class="n" data-l="Video berjualan">${num(x.videoAktif)}<span class="sub" style="white-space:normal">${num(x.posting)} posting dicatat</span></td>
+    <td class="n" data-l="Bonus"><b>${rp(x.bonus)}</b><span class="sub" style="white-space:normal">${x.layak ? `tingkat ${x.tier == null ? 'belum tercapai' : '≥\u00a0' + nb(rp(x.tier))}` : 'belum memenuhi syarat video'}${x.dipotongMaks ? ' · dibatasi' : ''}</span>${tb ? `<span class="sub" style="white-space:normal">${nb(rpS(tb.kurang))} lagi → bonus ${nb(rpS(tb.bonus))}</span>` : ''}</td>
+    <td class="n" data-l="Harus dibayar"><b>${rp(x.harusDibayar)}</b><span class="sub">${lunasTxt}${x.tercatat && x.tercatat.paid_day ? ` · ${tgl(x.tercatat.paid_day)}` : ''}</span>${x.selisih && x.tercatat && x.tercatat.status === 'dibayar' ? `<span class="sub" style="color:var(--warn)">dibayar ${rp(x.tercatat.amount)}, hitungan berubah ${rp(x.selisih)}</span>` : ''}</td>
+    <td data-l="Penyesuaian"><form class="hform" data-hform="pay" data-cr="${x.creator_id}" data-bonus="${x.bonus || 0}" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:230px;max-width:270px">${ed ? `<input name="adjust" inputmode="text" placeholder="± Rp" value="${x.penyesuaian || ''}"><input name="adjust_note" placeholder="Alasan" maxlength="200" value="${esc(x.catatanPenyesuaian || '')}">${sel('status', [['belum', 'Belum dibayar'], ['dibayar', 'Sudah dibayar']], st)}<button class="btn sm">Simpan</button>` : `<div style="grid-column:1 / -1">${x.penyesuaian ? rp(x.penyesuaian) : dash}${x.catatanPenyesuaian ? `<span class="sub">${esc(x.catatanPenyesuaian)}</span>` : ''}</div>`}</form></td></tr>`;
+  }).join('') || `<tr><td colspan="6">${empty('Belum ada penjualan kreator pada bulan ini.')}</td></tr>`}</tbody></table></div></div>
   <div class="card" style="margin-top:14px"><div class="ch"><h3>Aturan reward</h3><span class="mut small">berlaku untuk semua bulan</span></div>
-    <form class="hform" data-hform="rule"><div class="mut small" style="margin-bottom:6px">Tingkat omzet: kreator mendapat bonus tingkat tertinggi yang tercapai (bonus tetap + persen dari omzetnya).</div>
-    ${tierRows.map(x => `<div class="form3 tier">${fld('Omzet minimal (Rp)', `<input data-t="min" inputmode="numeric" value="${esc(x.min)}" ${ed ? '' : 'disabled'}>`)}${fld('Bonus tetap (Rp)', `<input data-t="bonus" inputmode="numeric" value="${esc(x.bonus)}" ${ed ? '' : 'disabled'}>`)}${fld('+ persen omzet (%)', `<input data-t="persen" inputmode="decimal" value="${esc(x.persen)}" ${ed ? '' : 'disabled'}>`)}</div>`).join('')}
-    <div class="form3">${fld('Bonus per video yang menghasilkan pesanan (Rp)', `<input name="bonusPerVideo" inputmode="numeric" value="${esc(rule.bonusPerVideo || '')}" ${ed ? '' : 'disabled'}>`)}${fld('Syarat minimal video berjualan', `<input name="minVideo" inputmode="numeric" value="${esc(rule.minVideo || '')}" ${ed ? '' : 'disabled'}>`)}${fld('Batas bonus per kreator (Rp, 0 = tanpa batas)', `<input name="maks" inputmode="numeric" value="${esc(rule.maks || '')}" ${ed ? '' : 'disabled'}>`)}</div>
+    <form class="hform" data-hform="rule">
+    ${fld('Omzet dihitung dari', sel('dasar', DASAR_OPSI, rule.dasar || 'bukan-batal', dis))}
+    <div data-base="1"><div class="mut small" style="margin:6px 0">Aturan dasar (level Standar): kreator mendapat bonus tingkat omzet tertinggi yang tercapai (bonus tetap + persen dari omzetnya).</div>${ruleBlock(rule, ed)}</div>
+    <div class="mut small" style="margin-top:8px">Level opsional (mis. Gold, Pemula) dengan aturan sendiri. Pilih level tiap kreator di tabel di atas. Kosongkan nama untuk menghapus level.</div>
+    ${lvlBlocks.map(l => `<details class="lvl" ${l.baru ? '' : ''} style="border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-top:8px"><summary style="cursor:pointer"><b>${l.baru ? '＋ Level baru' : esc(l.name)}</b></summary>${fld('Nama level', `<input data-f="name" maxlength="40" value="${esc(l.name)}" placeholder="mis. Gold" ${dis}>`)}${ruleBlock(l, ed)}</details>`).join('')}
     ${ed ? '<div class="actions"><button class="btn primary">Simpan aturan</button></div>' : ''}</form></div>
-  <div class="card" style="margin-top:14px"><div class="ch"><h3>Reward ${esc(r.month)}</h3></div><div class="tw"><table class="ptbl"><thead><tr><th>Kreator</th><th class="n">Omzet</th><th class="n">Video</th><th class="n">Komisi</th><th class="n">Bonus</th><th>Pembayaran</th></tr></thead><tbody>
-  ${r.rows.map(x => `<tr><td><b>${esc(x.name)}</b><span class="sub">${esc(x.handle || '')}</span></td><td class="n">${rp(x.omzet)}<span class="sub">${num(x.pesanan)} pesanan</span></td><td class="n">${num(x.videoAktif)}</td><td class="n">${rp(x.komisi)}</td>
-    <td class="n"><b>${rp(x.bonus)}</b><span class="sub">${x.layak ? `tingkat ${x.tier == null ? 'belum tercapai' : '≥ ' + rp(x.tier)}` : 'belum memenuhi syarat video'}${x.dipotongMaks ? ' · dibatasi' : ''}</span></td>
-    <td><form class="hform inline" data-hform="pay" data-cr="${x.creator_id}">${ed ? `<input name="amount" inputmode="numeric" style="width:110px" value="${x.tercatat ? x.tercatat.amount : x.bonus}">${sel('status', [['belum', 'Belum dibayar'], ['dibayar', 'Sudah dibayar']], x.tercatat ? x.tercatat.status : 'belum')}<button class="btn sm">Simpan</button>` : (x.tercatat ? `${esc(x.tercatat.status)} ${rp(x.tercatat.amount)}` : dash)}</form>${x.tercatat && x.tercatat.paid_day ? `<span class="sub">dibayar ${tgl(x.tercatat.paid_day)}${x.selisih ? ` · selisih ${rp(x.selisih)} dari hitungan` : ''}</span>` : ''}</td></tr>`).join('') || `<tr><td colspan="6">${empty('Belum ada penjualan kreator pada bulan ini.')}</td></tr>`}</tbody></table></div></div>
   ${r.catatan.map(note).join('')}`;
 }
 
@@ -278,6 +299,7 @@ document.addEventListener('click', async e => {
       if (a === 'tpl-del') { const id = $('#bcTpl').value; if (id && confirm('Hapus template ini?')) { await api('/api/broadcast/template/' + id, { method: 'DELETE' }); toast('Template dihapus'); rerender(); } return; }
       const f = t.closest('form'); await api('/api/broadcast/template', { method: 'POST', body: { name: f.name.value, body: f.body.value } }); toast('Template baru tersimpan'); return rerender();
     }
+    if (a === 'rw-lunas') { if (!confirm('Tandai lunas semua kreator yang masih ada sisanya untuk bulan ' + H.month + '? Jumlah = Harus dibayar. Pastikan transfernya sudah dilakukan.')) return; const x = await api('/api/reward/bayar-semua', { method: 'POST', body: { month: H.month } }); toast(`${x.kreator} kreator ditandai lunas (${rp(x.jumlah)})`); return rerender(); }
     if (a === 'copy') { await navigator.clipboard.writeText(t.dataset.text); toast('Pesan disalin'); return; }
     if (a === 'sent') { await api('/api/broadcast/dikirim', { method: 'POST', body: { creator_ids: [Number(t.dataset.id)] } }); t.outerHTML = badge('ditandai terkirim', 'ok'); return; }
   } catch (er) { fail(er); }
@@ -288,6 +310,7 @@ document.addEventListener('change', async e => {
     if (t.dataset.hchg === 'ik-reg') { H.ik.reg = t.value; H.ik.n = 40; return ikTabel(); }
     if (t.dataset.hchg === 'ik-lab') { H.ik.lab = t.value; H.ik.n = 40; return ikTabel(); }
     if (t.id === 'rwMonth') { H.month = t.value; return rerender(); }
+    if (t.dataset.hchg === 'rw-level') { await api('/api/reward/level', { method: 'PUT', body: { creator_id: t.dataset.cr, level: t.value } }); toast('Level diperbarui'); return rerender(); }
     if (t.dataset.hchg === 'stage') { await api(`/api/kampanye/${t.dataset.camp}/kreator`, { method: 'POST', body: { creator_id: t.dataset.cr, stage: t.value, fee: t.dataset.fee, target_videos: t.dataset.tv } }); toast('Tahap diperbarui'); return; }
     if (t.dataset.hchg === 'tpl') { const x = H.tpl.templates.find(z => String(z.id) === t.value); $('#tplName').value = x ? x.name : ''; $('#tplBody').value = x ? x.body : ''; }
   } catch (er) { fail(er); }
@@ -299,10 +322,13 @@ document.addEventListener('submit', async e => {
     if (k === 'camp') { const id = f.dataset.id; await api(id ? '/api/kampanye/' + id : '/api/kampanye', { method: id ? 'PUT' : 'POST', body: d }); closeModal(); toast('Kampanye tersimpan'); refreshLists(); return rerender(); }
     if (k === 'camp-add') { await api(`/api/kampanye/${f.dataset.id}/kreator`, { method: 'POST', body: { ...d, stage: 'diajak' } }); toast('Kreator ditambahkan'); return campOpen(f.dataset.id); }
     if (k === 'rule') {
-      const tiers = [...f.querySelectorAll('.tier')].map(r => ({ min: r.querySelector('[data-t=min]').value, bonus: r.querySelector('[data-t=bonus]').value, persen: r.querySelector('[data-t=persen]').value })).filter(x => x.min !== '');
-      await api('/api/reward/aturan', { method: 'PUT', body: { tiers, bonusPerVideo: d.bonusPerVideo, minVideo: d.minVideo, maks: d.maks } }); toast('Aturan reward tersimpan'); return rerender();
+      const base = readBlock(f.querySelector('[data-base]')), levels = [...f.querySelectorAll('.lvl')].map(b => ({ name: b.querySelector('[data-f=name]').value, ...readBlock(b) })).filter(l => l.name.trim() !== '');
+      await api('/api/reward/aturan', { method: 'PUT', body: { ...base, dasar: d.dasar, levels } }); toast('Aturan reward tersimpan'); return rerender();
     }
-    if (k === 'pay') { await api('/api/reward/bayar', { method: 'PUT', body: { creator_id: f.dataset.cr, month: H.month, amount: d.amount, status: d.status } }); toast('Pembayaran tercatat'); return rerender(); }
+    if (k === 'pay') {
+      const adjust = parseRp(d.adjust), amount = Math.max(0, Math.round(Number(f.dataset.bonus) || 0) + adjust);
+      await api('/api/reward/bayar', { method: 'PUT', body: { creator_id: f.dataset.cr, month: H.month, amount, adjust, adjust_note: d.adjust_note || '', status: d.status } }); toast('Pembayaran tercatat'); return rerender();
+    }
     if (k === 'er') {
       const r = await api('/api/kreator/engagement', { method: 'POST', body: d });
       out('erOut').innerHTML = `<div class="grid g2">${kpi('ER per tayangan', r.erTayang == null ? dash : pctS(r.erTayang), `${num(r.interaksi)} interaksi`, null)}${kpi('ER per pengikut', r.erPengikut == null ? dash : pctS(r.erPengikut), r.pengikut ? `${num(r.pengikut)} pengikut` : 'isi pengikut', null)}</div>${r.catatan.map(note).join('')}`; return;

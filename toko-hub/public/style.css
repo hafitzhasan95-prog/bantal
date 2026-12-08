@@ -563,7 +563,7 @@ details.how[open] summary{border-bottom:1px solid var(--line);margin-bottom:10px
 
 /* Iklan: tabel jadi kartu di layar sempit (tanpa gulir samping) */
 @media (max-width:640px){
-  .tw{margin:0;overflow-x:visible} table.at{min-width:0}
+  .tw:has(table.at){margin:0;overflow-x:visible} table.at{min-width:0}
   .at thead{display:none}
   .at tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;padding:12px 0;border-bottom:1px solid var(--line)}
   .at tbody tr:last-child{border-bottom:0}

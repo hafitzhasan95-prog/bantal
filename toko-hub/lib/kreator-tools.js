@@ -104,7 +104,27 @@ export function cleanRule(r) {
   if (tiers.some(t => t.persen > 100)) throw new Error('Persen bonus tidak boleh lebih dari 100.');
   return { tiers: tiers.slice(0, 12), bonusPerVideo: nn(r.bonusPerVideo) || 0, minVideo: Math.round(nn(r.minVideo) || 0), maks: nn(r.maks) || 0 };
 }
-export const ruleKosong = r => !r || (!r.tiers.length && !r.bonusPerVideo);
+export const ruleKosong = r => !r || (!r.tiers.length && !r.bonusPerVideo && !(r.levels || []).some(l => !ruleKosong(l)));
+// Konfigurasi reward = aturan dasar ("Standar") + dasar hitung + level bernama (aturan sendiri per kelompok kreator). cleanRule tetap untuk SATU aturan.
+export const DASAR_REWARD = ['bukan-batal', 'selesai'];   // bukan-batal: semua pesanan yang terhitung penjualan | selesai: hanya yang sudah diterima pembeli (DELIVERED/COMPLETED)
+export function cleanRewardConfig(r) {
+  r = r && typeof r === 'object' ? r : {};
+  const seen = new Set(), levels = [];
+  for (const l of Array.isArray(r.levels) ? r.levels : []) {
+    const name = String((l && l.name) ?? '').trim().slice(0, 40); if (!name) continue;
+    const k = name.toLowerCase();
+    if (k === 'standar') throw new Error('Nama level "Standar" dipakai untuk aturan dasar; pakai nama lain.');
+    if (seen.has(k)) throw new Error(`Nama level "${name}" dipakai dua kali.`);
+    seen.add(k); levels.push({ name, ...cleanRule(l) });
+  }
+  return { ...cleanRule(r), dasar: DASAR_REWARD.includes(r.dasar) ? r.dasar : 'bukan-batal', levels: levels.slice(0, 8) };
+}
+export const aturanUntuk = (cfg, level) => { const l = level && (cfg.levels || []).find(x => x.name === level); return l ? { rule: l, nama: l.name } : { rule: cfg, nama: 'Standar' }; };
+// Tingkat berikutnya yang belum tercapai: berapa omzet lagi dan berapa bonusnya bila tercapai (dengan jumlah video aktif saat ini).
+export function targetBerikut(rule, { omzet, videoAktif }) {
+  const t = rule.tiers.find(x => x.min > omzet); if (!t) return null;
+  return { min: t.min, kurang: R(t.min - omzet), bonus: hitungReward(rule, { omzet: t.min, videoAktif }).bonus };
+}
 export function hitungReward(rule, { omzet, videoAktif }) {
   const tier = [...rule.tiers].reverse().find(t => omzet >= t.min) || null;
   const layak = videoAktif >= (rule.minVideo || 0);

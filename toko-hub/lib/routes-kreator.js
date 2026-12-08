@@ -5,7 +5,7 @@ import { can, audit } from './auth.js';
 import { num, dateStr, parseCsv } from './csv.js';
 import { today } from './dates.js';
 import { getSetting, setSetting } from './db.js';
-import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, laporanKreator, pipelineKreator, cekTarif, monthRange, kreatorIklan } from './kreator.js';
+import { performaKreator, laporanVideo, kampanyeHasil, pesananKampanye, rewardReport, setRewardRule, getRewardRule, catatBayar, setLevelKreator, bayarSemua, eksporReward, laporanKreator, pipelineKreator, cekTarif, monthRange, kreatorIklan } from './kreator.js';
 import { engagement, parsePostUrl, hostTikTokOk, renderTemplate, waLink, waNumber, buatSpk, toCsv, VARIABEL } from './kreator-tools.js';
 
 const nz = v => (v === '' || v === undefined || v === null ? null : v);
@@ -198,6 +198,18 @@ export async function kreatorRoutes(c) {
     await catatBayar(cid, mo, body); await audit(user, ip, 'reward-catat', `${cid} ${mo} ${body.status || 'belum'} ${Math.round(Number(body.amount) || 0)}`); return send(res, 200, { ok: true }), true;
   }
   if (p === '/api/reward/aturan' && m === 'GET') return send(res, 200, await getRewardRule()), true;
+  if (p === '/api/reward/level' && m === 'PUT') {
+    const cid = Number(body.creator_id); if (!(await db.get('SELECT 1 AS x FROM creators WHERE id=?', [cid]))) return bad(400, 'Kreator tidak ditemukan.');
+    try { await setLevelKreator(cid, body.level); } catch (e) { return bad(400, e.message); }
+    await audit(user, ip, 'reward-level', `${cid} ${String(body.level || 'Standar').slice(0, 40)}`); return send(res, 200, { ok: true }), true;
+  }
+  if (p === '/api/reward/bayar-semua' && m === 'POST') {
+    try { const r = await bayarSemua(f, body.month); await audit(user, ip, 'reward-lunas-semua', `${r.month} ${r.kreator} kreator ${r.jumlah}`); return send(res, 200, { ok: true, ...r }), true; } catch (e) { return bad(400, e.message); }
+  }
+  if (p === '/api/reward/ekspor' && m === 'GET') {
+    const r = await eksporReward(f, q.month, { semua: q.semua === '1' });
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="reward-${r.month}.csv"`, 'cache-control': 'no-store' }); res.end(r.csv); return true;
+  }
 
   // ---- SPK
   if (p === '/api/spk' && m === 'GET') {

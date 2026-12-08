@@ -6,7 +6,7 @@ import { shopIds, inList, SELL } from './analytics.js';
 import { economics, feeRates, komisiTotal } from './pesanan.js';
 import { today, addDays, daysBetween } from './dates.js';
 import { iklanPerAkun } from './iklan.js';
-import { tierOf, engagement, posisiEr, ratecard, cleanRule, ruleKosong, hitungReward, rekomendasi, statVideo } from './kreator-tools.js';
+import { tierOf, engagement, posisiEr, ratecard, cleanRule, cleanRewardConfig, aturanUntuk, targetBerikut, ruleKosong, hitungReward, rekomendasi, statVideo, toCsv } from './kreator-tools.js';
 
 const R = v => (v == null || !Number.isFinite(v) ? null : Math.round(v));
 const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
@@ -137,36 +137,68 @@ export async function kampanyeHasil(c, f, { money = true } = {}) {
 }
 
 // ---------- Reward bulanan ----------
-export const getRewardRule = async () => { try { return cleanRule(JSON.parse((await getSetting('reward_rule')) || '{}')); } catch { return cleanRule({}); } };
-export const setRewardRule = async r => { const c = cleanRule(r); await setSetting('reward_rule', JSON.stringify(c)); return c; };
+export const getRewardRule = async () => { try { return cleanRewardConfig(JSON.parse((await getSetting('reward_rule')) || '{}')); } catch { return cleanRewardConfig({}); } };
+export const setRewardRule = async r => { const c = cleanRewardConfig(r); await setSetting('reward_rule', JSON.stringify(c)); return c; };
 export function monthRange(month) {
   if (!/^\d{4}-\d{2}$/.test(month || '')) month = today().slice(0, 7);
   const [y, m] = month.split('-').map(Number), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return { month, from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}`, berjalan: `${month}-${String(last).padStart(2, '0')}` > today() };
 }
+const SELESAI = x => ['DELIVERED', 'COMPLETED'].includes(String(x.o.pstatus || '').toUpperCase()) || (!x.o.pstatus && x.o.status === 'selesai');
 export async function rewardReport(f, month) {
   const { from, to, berjalan, month: mo } = monthRange(month), ids = await shopIds(f), L = inList(ids), rule = await getRewardRule();
-  const [rows, creators, pays, posts] = await Promise.all([ordersWithEcon(L, from, to), db.all('SELECT id, name, handle, contact FROM creators ORDER BY name'), db.all('SELECT * FROM reward_payouts WHERE month=?', [mo]),
+  const [rows, creators, pays, posts] = await Promise.all([ordersWithEcon(L, from, to), db.all('SELECT id, name, handle, contact, reward_level FROM creators ORDER BY name'), db.all('SELECT * FROM reward_payouts WHERE month=?', [mo]),
     db.all('SELECT creator_id, COUNT(*)::int AS n FROM posts WHERE COALESCE(posted_day, created_at) BETWEEN ? AND ? GROUP BY creator_id', [from, to])]);
   const byC = new Map(); for (const r of rows) (byC.get(r.o.creator_id) || byC.set(r.o.creator_id, []).get(r.o.creator_id)).push(r);
   const P = new Map(pays.map(p => [p.creator_id, p])), PO = new Map(posts.map(p => [p.creator_id, p.n]));
-  const out = [];
+  const out = []; let diluarDasar = 0;
   for (const c of creators) {
-    const rs = byC.get(c.id) || [], a = sumEc(rs); if (!rs.length && !P.has(c.id)) continue;
-    const videoAktif = new Set(rs.map(x => x.o.content_id).filter(Boolean)).size, h = hitungReward(rule, { omzet: a.omzet, videoAktif }), p = P.get(c.id);
-    out.push({ creator_id: c.id, name: c.name, handle: c.handle, contact: c.contact, omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), videoAktif, posting: PO.get(c.id) || 0, ...h,
-      tercatat: p ? { amount: p.amount, status: p.status, paid_day: p.paid_day, note: p.note } : null, selisih: p ? R(p.amount - (h.bonus || 0)) : null });
+    const all = byC.get(c.id) || [], rs = rule.dasar === 'selesai' ? all.filter(SELESAI) : all, p = P.get(c.id); if (!all.length && !p) continue;
+    diluarDasar += all.length - rs.length;
+    const a = sumEc(rs), videoAktif = new Set(rs.map(x => x.o.content_id).filter(Boolean)).size, { rule: eff, nama } = aturanUntuk(rule, c.reward_level), h = hitungReward(eff, { omzet: a.omzet, videoAktif });
+    const penyesuaian = p ? R(p.adjust || 0) : 0, harusDibayar = Math.max(0, (h.bonus || 0) + penyesuaian), dibayar = p && p.status === 'dibayar' ? p.amount : 0;
+    out.push({ creator_id: c.id, name: c.name, handle: c.handle, contact: c.contact, level: nama, levelDipilih: c.reward_level || null, omzet: R(a.omzet), pesanan: a.pesanan, komisi: R(a.komisi), videoAktif, posting: PO.get(c.id) || 0, ...h,
+      targetBerikut: targetBerikut(eff, { omzet: a.omzet, videoAktif }), penyesuaian, catatanPenyesuaian: p ? p.adjust_note || null : null, harusDibayar, sisa: R(harusDibayar - dibayar),
+      tercatat: p ? { amount: p.amount, status: p.status, paid_day: p.paid_day, note: p.note } : null, selisih: p ? R(p.amount - harusDibayar) : null });
   }
   out.sort((x, y) => y.omzet - x.omzet);
-  const tot = out.reduce((a, r) => ({ omzet: a.omzet + r.omzet, komisi: a.komisi + r.komisi, bonus: a.bonus + (r.bonus || 0), dibayar: a.dibayar + (r.tercatat && r.tercatat.status === 'dibayar' ? r.tercatat.amount : 0) }), { omzet: 0, komisi: 0, bonus: 0, dibayar: 0 });
-  const res = { month: mo, from, to, berjalan, rule, aturanKosong: ruleKosong(rule), rows: out, total: { ...tot, biayaKreator: tot.komisi + tot.bonus, bonusPersenOmzet: tot.omzet ? tot.bonus / tot.omzet : null },
-    catatan: ['Omzet dihitung dari pesanan afiliasi berstatus bukan batal pada bulan itu; pesanan yang dibatalkan/diretur belakangan akan mengubah angka bila dihitung ulang, jadi catat pembayaran setelah angkanya final.', ...(berjalan ? ['Bulan ini belum selesai: angka masih bisa berubah.'] : [])] };
-  return res;
+  const tot = out.reduce((a, r) => ({ omzet: a.omzet + r.omzet, komisi: a.komisi + r.komisi, bonus: a.bonus + (r.bonus || 0), penyesuaian: a.penyesuaian + r.penyesuaian, harusDibayar: a.harusDibayar + r.harusDibayar,
+    dibayar: a.dibayar + (r.tercatat && r.tercatat.status === 'dibayar' ? r.tercatat.amount : 0), sisaBayar: a.sisaBayar + Math.max(0, r.sisa), perluDibayar: a.perluDibayar + (r.sisa > 0 ? 1 : 0) }),
+    { omzet: 0, komisi: 0, bonus: 0, penyesuaian: 0, harusDibayar: 0, dibayar: 0, sisaBayar: 0, perluDibayar: 0 });
+  const dasarTeks = rule.dasar === 'selesai' ? 'Omzet dihitung hanya dari pesanan afiliasi yang sudah diterima pembeli (status Terkirim/Selesai) pada bulan itu' + (diluarDasar ? `; ${diluarDasar} pesanan lain (belum sampai) belum ikut dihitung dan akan masuk bila statusnya sudah selesai.` : '.')
+    : 'Omzet dihitung dari pesanan afiliasi berstatus bukan batal pada bulan itu; pesanan yang dibatalkan/diretur belakangan akan mengubah angka bila dihitung ulang, jadi catat pembayaran setelah angkanya final.';
+  return { month: mo, from, to, berjalan, rule, aturanKosong: ruleKosong(rule), rows: out, total: { ...tot, biayaKreator: tot.komisi + tot.bonus, bonusPersenOmzet: tot.omzet ? tot.bonus / tot.omzet : null },
+    catatan: [dasarTeks, ...(berjalan ? ['Bulan ini belum selesai: angka masih bisa berubah.'] : [])] };
 }
-export async function catatBayar(creatorId, month, { amount, status, note }) {
-  const a = Math.max(0, Number(amount) || 0), st = status === 'dibayar' ? 'dibayar' : 'belum';
-  await db.run(`INSERT INTO reward_payouts(creator_id, month, amount, status, paid_day, note) VALUES(?,?,?,?,?,?)
-    ON CONFLICT(creator_id, month) DO UPDATE SET amount=excluded.amount, status=excluded.status, paid_day=excluded.paid_day, note=excluded.note`, [creatorId, month, a, st, st === 'dibayar' ? today() : null, note ? String(note).slice(0, 300) : null]);
+// Catat pembayaran satu kreator untuk satu bulan. adjust / adjust_note hanya berubah bila dikirim (bila tidak, nilai lama dipertahankan).
+export async function catatBayar(creatorId, month, { amount, status, note, adjust, adjust_note }) {
+  const a = Math.max(0, Number(amount) || 0), st = status === 'dibayar' ? 'dibayar' : 'belum', old = await db.get('SELECT adjust, adjust_note FROM reward_payouts WHERE creator_id=? AND month=?', [creatorId, month]) || {};
+  const given = adjust !== undefined && adjust !== null && adjust !== '', adj = given ? Math.max(-1e10, Math.min(1e10, Math.round(Number(adjust) || 0))) : (old.adjust || 0);
+  const an = adjust_note !== undefined ? (adjust_note ? String(adjust_note).slice(0, 200) : null) : (old.adjust_note || null);
+  await db.run(`INSERT INTO reward_payouts(creator_id, month, amount, status, paid_day, note, adjust, adjust_note) VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(creator_id, month) DO UPDATE SET amount=excluded.amount, status=excluded.status, paid_day=excluded.paid_day, note=excluded.note, adjust=excluded.adjust, adjust_note=excluded.adjust_note`,
+    [creatorId, month, a, st, st === 'dibayar' ? today() : null, note ? String(note).slice(0, 300) : null, adj, an]);
+}
+// Level reward kreator: nama level harus ada di aturan; kosong = Standar.
+export async function setLevelKreator(creatorId, level) {
+  const cfg = await getRewardRule(), nm = String(level || '').trim();
+  if (nm && !cfg.levels.some(l => l.name === nm)) throw new Error('Level "' + nm + '" belum ada di aturan reward. Simpan levelnya dulu.');
+  await db.run('UPDATE creators SET reward_level=? WHERE id=?', [nm || null, creatorId]);
+}
+// Tandai lunas semua yang masih ada sisanya: jumlah = harus dibayar. Hanya untuk bulan yang sudah selesai (angkanya final).
+export async function bayarSemua(f, month) {
+  const r = await rewardReport(f, month);
+  if (r.berjalan) throw new Error('Bulan ini belum selesai, angkanya belum final. Catat per kreator, atau tunggu bulan berakhir.');
+  const todo = r.rows.filter(x => x.sisa > 0); let jumlah = 0;
+  for (const x of todo) { await catatBayar(x.creator_id, r.month, { amount: x.harusDibayar, status: 'dibayar', note: x.tercatat ? x.tercatat.note : null }); jumlah += x.sisa; }
+  return { month: r.month, kreator: todo.length, jumlah: R(jumlah) };
+}
+// Rekap pembayaran (CSV, titik koma, BOM) untuk transfer. Hanya yang harus dibayar > 0 kecuali semua = true.
+export async function eksporReward(f, month, { semua = false } = {}) {
+  const r = await rewardReport(f, month), rows = r.rows.filter(x => semua || x.harusDibayar > 0 || x.sisa !== 0);
+  return { month: r.month, csv: toCsv(rows, [['name', 'Kreator'], ['handle', 'Akun'], ['contact', 'Kontak / WhatsApp'], ['level', 'Level'], ['omzet', 'Omzet (Rp)'], ['pesanan', 'Pesanan'], ['videoAktif', 'Video berjualan'], ['bonusTier', 'Bonus tingkat (Rp)'], ['bonusVideo', 'Bonus video (Rp)'],
+    ['bonus', 'Bonus hasil hitungan (Rp)'], ['penyesuaian', 'Penyesuaian (Rp)'], ['catatanPenyesuaian', 'Catatan penyesuaian'], ['harusDibayar', 'Harus dibayar (Rp)'], [x => (x.tercatat && x.tercatat.status === 'dibayar' ? 'Sudah dibayar' : 'Belum dibayar'), 'Status'],
+    [x => (x.tercatat && x.tercatat.status === 'dibayar' ? x.tercatat.amount : 0), 'Sudah dibayar (Rp)'], ['sisa', 'Sisa (Rp)'], [x => (x.tercatat ? x.tercatat.paid_day : ''), 'Tanggal bayar'], [x => (x.tercatat ? x.tercatat.note : ''), 'Catatan']]) };
 }
 
 // ---------- Laporan mingguan / bulanan + rekomendasi ----------
